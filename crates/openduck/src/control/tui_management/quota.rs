@@ -1552,7 +1552,7 @@ mod tests {
             sampling_weight_for_remaining(Some(0.0)),
             MIN_POSITIVE_SAMPLING_WEIGHT
         );
-        assert!(MIN_POSITIVE_SAMPLING_WEIGHT > 0);
+        const { assert!(MIN_POSITIVE_SAMPLING_WEIGHT > 0) };
         assert!(sampling_weight_for_remaining(Some(19.999)) < NORMAL_SAMPLING_WEIGHT);
         assert!(
             sampling_weight_for_remaining(Some(0.0)) < sampling_weight_for_remaining(Some(10.0))

@@ -402,6 +402,19 @@ fn resolve_provider_call_identity(
     (model, adaptive_tier)
 }
 
+/// Best-effort cost for a provider call: prefer the provider-reported cost,
+/// otherwise estimate from the canonical pricing registry using actual usage.
+fn resolve_call_cost(
+    provider_name: &str,
+    model: &str,
+    usage: &openduck_providers::conversation::token_usage::ProviderUsage,
+) -> Option<f64> {
+    if usage.cost.is_some() {
+        return usage.cost;
+    }
+    crate::providers::canonical_cost::estimate_model_cost(provider_name, model, &usage.usage)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn complete_provider_call(
     provider: &Arc<dyn Provider>,
@@ -620,6 +633,7 @@ async fn complete_provider_call(
 
         let (resolved_model, adaptive_tier) =
             resolve_provider_call_identity(provider, &provider_name, &model_name, Some(&usage));
+        let resolved_cost = resolve_call_cost(&provider_name, &resolved_model, &usage);
 
         match action_from_provider_reply(&reply) {
             Ok(action) => {
@@ -630,7 +644,7 @@ async fn complete_provider_call(
                     success: true,
                     error: None,
                     token_usage: token_usage_summary,
-                    cost: usage.cost,
+                    cost: resolved_cost,
                     retry_attempt: effective_retry_attempt,
                     retry_reason: retry_reason.clone(),
                     is_secondary: if is_secondary { Some(true) } else { None },
@@ -655,7 +669,7 @@ async fn complete_provider_call(
                     success: false,
                     error: Some("Empty completion returned".to_string()),
                     token_usage: token_usage_summary,
-                    cost: usage.cost,
+                    cost: resolved_cost,
                     retry_attempt: Some(empty_retries as usize),
                     retry_reason: Some("empty_completion".to_string()),
                     is_secondary: if is_secondary { Some(true) } else { None },
@@ -683,7 +697,7 @@ async fn complete_provider_call(
                     success: false,
                     error: Some(err.to_string()),
                     token_usage: token_usage_summary,
-                    cost: usage.cost,
+                    cost: resolved_cost,
                     retry_attempt: effective_retry_attempt,
                     retry_reason: retry_reason.clone(),
                     is_secondary: if is_secondary { Some(true) } else { None },
@@ -1624,6 +1638,10 @@ pub struct HarnessRunResponseDto {
     pub partial_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pagination: Option<PaginationMetadata>,
+    /// Cost & quality receipt for a completed run (absent while the task is
+    /// still executing; snapshots do not carry one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<openduck_harness::receipt::CostQualityReceipt>,
 }
 
 impl HarnessRunResponseDto {
@@ -2122,6 +2140,7 @@ fn empty_live_snapshot(task_id: &str) -> HarnessRunResponseDto {
         partial_thinking: None,
         partial_text: None,
         pagination: None,
+        receipt: None,
     }
 }
 
@@ -2260,6 +2279,7 @@ fn live_snapshot_from_steps(
         partial_thinking: None,
         partial_text: None,
         pagination: None,
+        receipt: None,
     }
 }
 
@@ -2307,6 +2327,21 @@ pub fn to_run_dto(
             Some(&res.trajectory.policy_name),
         ))
     });
+    let completed_subtasks = res
+        .continuation
+        .as_ref()
+        .map(|c| c.completed_subtasks.clone())
+        .unwrap_or_default();
+    let receipt = openduck_harness::receipt::build_receipt(
+        &res.task_id,
+        res.status,
+        res.duration_ms,
+        res.step_count,
+        res.tool_calls_count,
+        &res.trajectory.steps,
+        provider_stats.as_ref(),
+        &completed_subtasks,
+    );
     HarnessRunResponseDto {
         task_id: res.task_id,
         status: res.status,
@@ -2324,6 +2359,7 @@ pub fn to_run_dto(
         partial_thinking: None,
         partial_text: None,
         pagination: None,
+        receipt: Some(receipt),
     }
 }
 
@@ -2884,6 +2920,7 @@ pub fn failed_run_dto(
             partial_thinking: None,
             partial_text: None,
             pagination: None,
+            receipt: None,
         }
     }
 }
@@ -2917,6 +2954,7 @@ pub fn skipped_run_dto(task_id: &str, reason: &str) -> HarnessRunResponseDto {
         partial_thinking: None,
         partial_text: None,
         pagination: None,
+        receipt: None,
     }
 }
 
@@ -2983,6 +3021,7 @@ pub fn cancelled_run_dto(
             partial_thinking: None,
             partial_text: None,
             pagination: None,
+            receipt: None,
         }
     }
 }
@@ -4588,6 +4627,7 @@ mod tests {
             partial_thinking: None,
             partial_text: None,
             pagination: None,
+            receipt: None,
         }
     }
 
@@ -5025,6 +5065,43 @@ mod tests {
         assert!(continuation
             .compacted_summary
             .contains("Incomplete task run summary"));
+    }
+
+    #[test]
+    fn run_dto_serializes_receipt_for_hub_consumers() {
+        let mut dto = sample_run_dto("receipt-task");
+        let mut role_costs = std::collections::BTreeMap::new();
+        role_costs.insert("scheduler".to_string(), 0.05_f64);
+        role_costs.insert("coding".to_string(), 1.10_f64);
+        dto.receipt = Some(openduck_harness::receipt::CostQualityReceipt {
+            task_id: "receipt-task".into(),
+            status: openduck_harness::RunStatus::Success,
+            duration_ms: 754_000,
+            step_count: 2,
+            tool_calls_count: 1,
+            files_modified: vec!["src/retry.rs".into(), "src/scheduler.rs".into()],
+            commit_count: 2,
+            test_pass_rate: Some(1.0),
+            test_summary: Some("3 test suites".into()),
+            total_cost: Some(1.15),
+            role_costs,
+            single_flagship_cost: None,
+            savings: None,
+            savings_ratio: None,
+            model_costs: std::collections::BTreeMap::new(),
+        });
+
+        let json = serde_json::to_value(&dto).expect("dto must serialize");
+        assert_eq!(json["receipt"]["roleCosts"]["coding"], 1.10);
+        assert_eq!(json["receipt"]["testPassRate"], 1.0);
+        assert_eq!(json["receipt"]["durationMs"], 754_000);
+        assert_eq!(
+            json["receipt"]["filesModified"]
+                .as_array()
+                .expect("filesModified must be a list")
+                .len(),
+            2
+        );
     }
 
     #[tokio::test]
@@ -6227,6 +6304,7 @@ mod tests {
             partial_thinking: None,
             partial_text: None,
             pagination: None,
+            receipt: None,
         }
     }
 

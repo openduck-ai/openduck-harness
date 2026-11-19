@@ -471,7 +471,7 @@ export function presentToolCall(tool: AgentLogToolCall): PresentedToolCall {
 }
 
 export type TrajectoryFilterType = 'all' | 'tools' | 'final_answer' | 'yield' | 'telemetry'
-export type TrajectoryViewMode = 'log' | 'split' | 'stream' | 'providers'
+export type TrajectoryViewMode = 'log' | 'split' | 'stream' | 'providers' | 'receipt'
 
 export interface AgentLogToolCall {
   id?: string

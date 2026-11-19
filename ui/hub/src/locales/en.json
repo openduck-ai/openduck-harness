@@ -2131,7 +2131,9 @@
       "vectorPdf": "High-quality vector PDF with Markdown",
       "waitingSteps": "Waiting for the first agent step… this view refreshes automatically while the task is running.",
       "yieldControl": "⏸️ Yield Control",
-      "zeroTurns": "0 turns"
+      "zeroTurns": "0 turns",
+      "receiptHint": "Open the cost & quality receipt for this run",
+      "receipt": "Receipt"
     }
   },
   "tuiAgents": {
@@ -2399,6 +2401,31 @@
       "switching": "Switching…",
       "title": "Switch Active Model — {{name}}",
       "useCustomModel": "Custom Model (free text)"
+    }
+  },
+  "receipt": {
+    "title": "Task Settlement Receipt",
+    "shortTitle": "Receipt",
+    "copyMarkdown": "Copy Markdown",
+    "copied": "Copied!",
+    "totalCost": "Total cost",
+    "singleFlagship": "Single-flagship est.",
+    "saved": "Saved {{amount}}",
+    "savedPercent": "Saved {{percent}}%",
+    "roleCosts": "Cost by role",
+    "modelCosts": "Cost by model",
+    "testPassRate": "Test pass rate",
+    "filesModified": "Files modified",
+    "commits": "Commits",
+    "duration": "Duration",
+    "steps": "Steps",
+    "review": "Review",
+    "role": {
+      "scheduler": "Scheduler",
+      "design": "Design",
+      "coding": "Coding",
+      "review": "Review",
+      "other": "Other"
     }
   }
 }

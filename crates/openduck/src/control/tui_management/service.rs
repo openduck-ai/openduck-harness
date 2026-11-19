@@ -461,7 +461,7 @@ impl TuiManagementService {
                 .await;
             if let AgyQuotaRead::Record(quota) = read {
                 if agy_model_quota_blocks(&quota, now) {
-                    return Some(quota);
+                    return Some(*quota);
                 }
             }
         }
@@ -479,7 +479,7 @@ impl TuiManagementService {
             .find_quota_by_agent_model(agent_kind, model_pattern, account_id)
             .await
         {
-            Ok(Some(quota)) => AgyQuotaRead::Record(quota),
+            Ok(Some(quota)) => AgyQuotaRead::Record(Box::new(quota)),
             Ok(None) => AgyQuotaRead::Missing,
             Err(err) => {
                 warn!(
@@ -1875,7 +1875,7 @@ struct AgyQuotaBlock {
 }
 
 enum AgyQuotaRead {
-    Record(QuotaSnapshotRecord),
+    Record(Box<QuotaSnapshotRecord>),
     Missing,
     Failed,
 }
@@ -2278,7 +2278,7 @@ mod agy_model_quota_tests {
         now: DateTime<Utc>,
     ) -> AgyModelEligibility {
         let record = snapshot(status, remaining, reset_at, &observed_at.to_rfc3339());
-        agy_eligibility(&AgyQuotaRead::Record(record), now)
+        agy_eligibility(&AgyQuotaRead::Record(Box::new(record)), now)
     }
 
     fn blocked<'a>(model: &'a str, quota_type: &str, reset_at: &str) -> AgyCandidate<'a> {
@@ -2462,7 +2462,7 @@ mod agy_model_quota_tests {
         );
         let unparsed = snapshot("exhausted", Some(0.0), Some(&future.to_rfc3339()), "soon");
         assert_eq!(
-            agy_eligibility(&AgyQuotaRead::Record(unparsed), now),
+            agy_eligibility(&AgyQuotaRead::Record(Box::new(unparsed)), now),
             AgyModelEligibility::Eligible
         );
         assert_eq!(

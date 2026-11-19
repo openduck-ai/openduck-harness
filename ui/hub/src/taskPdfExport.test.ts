@@ -131,6 +131,67 @@ test('buildTaskPdfData extracts task basic info and conclusion', () => {
   assert.equal(data.totalTokens, 620)
 })
 
+test('buildTaskPdfData carries the receipt and renders it in HTML and binary output', () => {
+  const run: HarnessRunResponse = {
+    taskId: 'task-orchestrated',
+    status: 'success',
+    stepCount: 20,
+    toolCallsCount: 9,
+    durationMs: 5400000,
+    finalAnswer: 'Refactor complete.',
+    projectSlug: 'openduck',
+    trajectory: { taskId: 'task-orchestrated', policyName: 'orchestrator', steps: [] },
+    receipt: {
+      taskId: 'task-orchestrated',
+      status: 'success',
+      durationMs: 5400000,
+      stepCount: 20,
+      toolCallsCount: 9,
+      filesModified: ['src/a.rs', 'src/b.rs', 'src/c.rs'],
+      commitCount: 4,
+      testPassRate: 0.98,
+      testSummary: 'test result: ok. 98 passed; 2 failed',
+      totalCost: 1.15,
+      roleCosts: { scheduler: 0.08, design: 0.42, coding: 0.5, review: 0.15 },
+      singleFlagshipCost: 9.8,
+      savings: 8.65,
+      savingsRatio: 0.882,
+      modelCosts: { 'gpt-4o-mini': 0.08, 'claude-opus': 0.42, 'grok-code': 0.65 },
+    },
+  }
+
+  const data = buildTaskPdfData(run)
+  assert.equal(data.receipt?.totalCost, 1.15)
+  assert.equal(data.receipt?.filesModified.length, 3)
+  assert.equal(data.receipt?.commitCount, 4)
+
+  const html = generateTaskPdfHtml(data)
+  assert.ok(html.includes('$1.15'), 'html should show the actual total cost')
+  assert.ok(html.includes('$9.80'), 'html should show the single-flagship baseline')
+  assert.ok(html.includes('88%'), 'html should show the savings percentage')
+  assert.ok(html.includes('98%'), 'html should show the test pass rate')
+
+  const binary = generateTaskPdfBinary(data)
+  assert.ok(binary.length > 0)
+  // Text runs are stored as `<UTF-16BE hex>` strings, so decode them back
+  // before asserting on the rendered receipt content.
+  const text = Array.from(
+    new TextDecoder('utf-8').decode(binary).matchAll(/<([0-9a-fA-F]+)>/g),
+    m => {
+      let decoded = ''
+      for (let i = 0; i + 4 <= m[1].length; i += 4) {
+        decoded += String.fromCharCode(parseInt(m[1].slice(i, i + 4), 16))
+      }
+      return decoded
+    },
+  ).join('\n')
+
+  assert.ok(text.includes('$1.15'), 'binary pdf should embed the total cost')
+  assert.ok(text.includes('$9.80'), 'binary pdf should embed the flagship baseline')
+  assert.ok(text.includes('88%'), 'binary pdf should embed the savings percentage')
+  assert.ok(text.includes('98%'), 'binary pdf should embed the test pass rate')
+})
+
 test('generateTaskPdfHtml generates complete HTML document with metadata and conclusion', () => {
   const data = {
     taskId: 'task-7788',

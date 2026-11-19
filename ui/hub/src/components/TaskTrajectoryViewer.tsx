@@ -33,6 +33,7 @@ import { AgentLogTranscript } from './AgentLogTranscript.tsx'
 import { FilePreviewModal } from './FilePreviewModal.tsx'
 import { CopyLinkButton } from './CopyLinkButton.tsx'
 import { ProviderStatsDashboard } from './ProviderStatsDashboard.tsx'
+import { ReceiptDashboard } from './ReceiptDashboard.tsx'
 import { formatSelectionExtraPrompt } from '../dynamicPrompt.ts'
 import {
   DynamicPromptRunNotice,
@@ -70,6 +71,7 @@ import {
   Layers,
   CheckCircle2,
   AlertCircle,
+  Receipt,
 } from 'lucide-react'
 
 interface TaskTrajectoryViewerProps {
@@ -1075,6 +1077,24 @@ export function TaskTrajectoryViewer({
               </div>
             </div>
           )}
+          {run.receipt && (
+            <div
+              className={`metric-item clickable-metric ${viewMode === 'receipt' ? 'active' : ''}`}
+              onClick={() => setViewMode('receipt')}
+              title={t('trajectory.viewer.receiptHint')}
+              role="button"
+              tabIndex={0}
+            >
+              <span className="metric-label">{t('receipt.shortTitle')}</span>
+              <span className="metric-value">
+                {run.receipt.savingsRatio != null
+                  ? t('receipt.savedPercent', { percent: Math.round(run.receipt.savingsRatio * 100) })
+                  : run.receipt.totalCost != null
+                    ? `$${run.receipt.totalCost.toFixed(2)}`
+                    : '🧾'}
+              </span>
+            </div>
+          )}
           {Object.keys(metrics.toolUsageFrequencies).length > 0 && (
             <div className="metric-item tool-freq-item">
               <span className="metric-label">{t('trajectory.viewer.toolsUsed')}</span>
@@ -1442,6 +1462,16 @@ export function TaskTrajectoryViewer({
             >
               <Zap size={14} /> {t('trajectory.viewer.providerStats')}{metrics.providerStats?.totalCalls ? ` (${metrics.providerStats.totalCalls})` : ''}
             </button>
+            {run.receipt && (
+              <button
+                type="button"
+                className={`view-mode-btn receipt-btn ${viewMode === 'receipt' ? 'active' : ''}`}
+                onClick={() => setViewMode('receipt')}
+                title={t('trajectory.viewer.receiptHint')}
+              >
+                <Receipt size={14} /> {t('receipt.shortTitle')}
+              </button>
+            )}
           </div>
 
           {viewMode === 'log' ? (
@@ -1995,6 +2025,11 @@ export function TaskTrajectoryViewer({
             ))
           )}
         </div>
+      )}
+
+      {/* ================= VIEW MODE 5: COST & QUALITY RECEIPT ================= */}
+      {viewMode === 'receipt' && run.receipt && (
+        <ReceiptDashboard receipt={run.receipt} />
       )}
 
       {/* ================= VIEW MODE 4: PROVIDER CALL STATS DASHBOARD ================= */}

@@ -5,8 +5,10 @@ use openduck_harness::eval::datasets::{load_jsonl_dataset, load_recipe_task};
 use openduck_harness::eval::{EvalRunner, EvalRunnerConfig, TaskSpec};
 use openduck_harness::policy::adapters::EchoPolicy;
 use openduck_harness::policy::AgentPolicy;
+use openduck_harness::receipt::build_receipt;
 use openduck_harness::replay::{Cassette, ReplayPolicy};
 use openduck_harness::runtime::AgentHarness;
+use openduck_harness::runtime::TaskExecutionResult;
 use openduck_harness::sandbox::local::LocalSandbox;
 use openduck_harness::sandbox::SandboxDriver;
 use std::path::PathBuf;
@@ -219,6 +221,26 @@ async fn handle_eval(args: EvalArgs) -> Result<()> {
     Ok(())
 }
 
+fn print_receipt(res: &TaskExecutionResult) {
+    let completed_subtasks = res
+        .continuation
+        .as_ref()
+        .map(|c| c.completed_subtasks.clone())
+        .unwrap_or_default();
+    let receipt = build_receipt(
+        &res.task_id,
+        res.status,
+        res.duration_ms,
+        res.step_count,
+        res.tool_calls_count,
+        &res.trajectory.steps,
+        res.provider_stats.as_ref(),
+        &completed_subtasks,
+    );
+    println!();
+    println!("{}", openduck_harness::receipt::render_markdown(&receipt));
+}
+
 async fn handle_run(args: RunArgs) -> Result<()> {
     let (continuation, previous_task_id) = if let Some(ref run_id) = args.continue_from {
         let history = openduck::control::harness::read_history_run(run_id, &[])?;
@@ -307,6 +329,7 @@ async fn handle_run(args: RunArgs) -> Result<()> {
             cas.save_to_file(&record_path).await?;
             println!("Cassette saved to {:?}", record_path);
             println!("Task finished with status: {:?}", res.status);
+            print_receipt(&res);
             if let Some(ans) = res.final_answer {
                 println!("\nConclusion:\n{}", ans);
             }
@@ -318,6 +341,7 @@ async fn handle_run(args: RunArgs) -> Result<()> {
             println!("Running task '{}' with EchoPolicy...", task_spec.id);
             let res = harness.run_task(&task_spec).await?;
             println!("Task finished with status: {:?}", res.status);
+            print_receipt(&res);
             if let Some(ans) = res.final_answer {
                 println!("\nConclusion:\n{}", ans);
             }
@@ -353,6 +377,7 @@ async fn handle_run(args: RunArgs) -> Result<()> {
             cas.save_to_file(&record_path).await?;
             println!("Cassette saved to {:?}", record_path);
             println!("Task finished with status: {:?}", res.status);
+            print_receipt(&res);
             if let Some(ans) = res.final_answer {
                 println!("\nConclusion:\n{}", ans);
             }
@@ -414,6 +439,7 @@ async fn handle_replay(args: ReplayArgs) -> Result<()> {
     );
     let res = harness.run_task(&task_spec).await?;
     println!("Replay finished successfully with status: {:?}", res.status);
+    print_receipt(&res);
     if let Some(ans) = res.final_answer {
         println!("Replayed Answer:\n{}", ans);
     }

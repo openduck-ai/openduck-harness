@@ -203,34 +203,31 @@ async fn run_mid_turn_switch_scenario(use_state_machine: bool) {
     let mut saw_tool_request = false;
     let mut final_text = String::new();
     while let Some(event) = events.next().await {
-        match event.unwrap() {
-            AgentEvent::Message(msg) => {
-                for block in &msg.content {
-                    if let MessageContent::FrontendToolRequest(req) = block {
-                        saw_tool_request = true;
-                        // Mid-turn, while the tool is executing, switch the model!
-                        agent
-                            .update_provider_versioned(
-                                p_economy.clone(),
-                                ModelConfig::new("economy-model"),
-                                &session_id,
-                            )
-                            .await
-                            .unwrap();
-                        agent
-                            .handle_tool_result(
-                                req.id.clone(),
-                                Ok(CallToolResult::success(vec![ContentBlock::text("pong")])),
-                            )
-                            .await;
-                    }
-                }
-                let txt = msg.as_concat_text();
-                if !txt.is_empty() {
-                    final_text = txt;
+        if let AgentEvent::Message(msg) = event.unwrap() {
+            for block in &msg.content {
+                if let MessageContent::FrontendToolRequest(req) = block {
+                    saw_tool_request = true;
+                    // Mid-turn, while the tool is executing, switch the model!
+                    agent
+                        .update_provider_versioned(
+                            p_economy.clone(),
+                            ModelConfig::new("economy-model"),
+                            &session_id,
+                        )
+                        .await
+                        .unwrap();
+                    agent
+                        .handle_tool_result(
+                            req.id.clone(),
+                            Ok(CallToolResult::success(vec![ContentBlock::text("pong")])),
+                        )
+                        .await;
                 }
             }
-            _ => {}
+            let txt = msg.as_concat_text();
+            if !txt.is_empty() {
+                final_text = txt;
+            }
         }
     }
 

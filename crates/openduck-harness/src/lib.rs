@@ -3,6 +3,7 @@ pub mod eval;
 pub mod judge;
 pub mod policy;
 pub mod project;
+pub mod receipt;
 pub mod replay;
 pub mod repomap;
 pub mod runtime;

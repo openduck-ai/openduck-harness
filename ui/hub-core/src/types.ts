@@ -994,6 +994,7 @@ export interface HarnessRunResponse {
   partialThinking?: string | null
   partialText?: string | null
   pagination?: HarnessPagination | null
+  receipt?: CostQualityReceipt | null
 }
 
 export interface HarnessPagination {
@@ -1372,3 +1373,21 @@ export interface MemoryLog {
   entries: MemoryLogEntry[]
 }
 
+
+export interface CostQualityReceipt {
+  taskId: string
+  status: HarnessRunStatus
+  durationMs: number
+  stepCount: number
+  toolCallsCount: number
+  filesModified: string[]
+  commitCount: number
+  testPassRate?: number | null
+  testSummary?: string | null
+  totalCost?: number | null
+  roleCosts: Record<string, number>
+  singleFlagshipCost?: number | null
+  savings?: number | null
+  savingsRatio?: number | null
+  modelCosts: Record<string, number>
+}

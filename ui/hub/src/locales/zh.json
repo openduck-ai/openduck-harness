@@ -2131,7 +2131,9 @@
       "vectorPdf": "包含 Markdown 的高质量矢量 PDF",
       "waitingSteps": "正在等待智能体的第一个步骤…任务运行时，此视图会自动刷新。",
       "yieldControl": "⏸️ 交出控制权",
-      "zeroTurns": "0 轮"
+      "zeroTurns": "0 轮",
+      "receiptHint": "查看本次运行的成本与质量战报",
+      "receipt": "战报"
     }
   },
   "tuiAgents": {
@@ -2399,6 +2401,31 @@
       "switching": "正在切换…",
       "title": "切换活跃模型 — {{name}}",
       "useCustomModel": "自定义模型（自由输入）"
+    }
+  },
+  "receipt": {
+    "title": "任务结算战报",
+    "shortTitle": "战报",
+    "copyMarkdown": "复制 Markdown",
+    "copied": "已复制！",
+    "totalCost": "总花费",
+    "singleFlagship": "全程旗舰模型估算",
+    "saved": "节省 {{amount}}",
+    "savedPercent": "节省 {{percent}}%",
+    "roleCosts": "分角色成本",
+    "modelCosts": "分模型成本",
+    "testPassRate": "测试通过率",
+    "filesModified": "修改文件数",
+    "commits": "Commit 数",
+    "duration": "耗时",
+    "steps": "步骤数",
+    "review": "审查",
+    "role": {
+      "scheduler": "调度器",
+      "design": "设计",
+      "coding": "编码",
+      "review": "Review",
+      "other": "其他"
     }
   }
 }

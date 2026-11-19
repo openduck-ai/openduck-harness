@@ -9,6 +9,21 @@ import { i18nInstance, translate } from './i18n/index.ts'
 import { normalizeLocale } from './i18n/locales.ts'
 import { formatDateTime, formatExportDuration, formatNumber } from './i18n/format.ts'
 
+export interface TaskPdfReceipt {
+  status: string
+  durationMs: number
+  filesModified: string[]
+  commitCount: number
+  testPassRate?: number | null
+  testSummary?: string | null
+  totalCost?: number | null
+  roleCosts: Record<string, number>
+  singleFlagshipCost?: number | null
+  savings?: number | null
+  savingsRatio?: number | null
+  modelCosts: Record<string, number>
+}
+
 export interface TaskPdfData {
   taskId: string
   taskName: string
@@ -27,6 +42,7 @@ export interface TaskPdfData {
   finalAnswer: string | null
   subtasks: CompletedSubtaskInfo[]
   error?: string | null
+  receipt?: TaskPdfReceipt | null
   exportDate: string
 }
 
@@ -286,8 +302,84 @@ export function buildTaskPdfData(
     finalAnswer,
     subtasks,
     error,
+    receipt: run.receipt ?? null,
     exportDate: formatDateTime(new Date()),
   }
+}
+
+/**
+ * Renders the cost & quality receipt as a self-contained PDF section. The block
+ * is the shareable artifact for a run: totals, per-role spend, and the savings
+ * against a single-flagship baseline.
+ */
+function buildReceiptSection(data: TaskPdfData): string {
+  const receipt = data.receipt
+  if (!receipt) return ''
+
+  const pct =
+    receipt.savingsRatio != null ? Math.round(receipt.savingsRatio * 100) : null
+
+  const stats: string[] = []
+  stats.push(`
+    <div class="receipt-stat">
+      <div class="receipt-stat-value">${escapeHtml(formatDuration(receipt.durationMs))}</div>
+      <div class="receipt-stat-label">${translate('receipt.duration')}</div>
+    </div>`)
+  stats.push(`
+    <div class="receipt-stat">
+      <div class="receipt-stat-value">${receipt.filesModified.length}</div>
+      <div class="receipt-stat-label">${translate('receipt.filesModified')}</div>
+    </div>`)
+  stats.push(`
+    <div class="receipt-stat">
+      <div class="receipt-stat-value">${receipt.commitCount}</div>
+      <div class="receipt-stat-label">${translate('receipt.commits')}</div>
+    </div>`)
+  stats.push(`
+    <div class="receipt-stat">
+      <div class="receipt-stat-value">${
+        receipt.testPassRate != null ? `${Math.round(receipt.testPassRate * 100)}%` : '—'
+      }</div>
+      <div class="receipt-stat-label">${translate('receipt.testPassRate')}</div>
+    </div>`)
+
+  const roleRows = Object.entries(receipt.roleCosts)
+    .map(([role, cost]) => {
+      const key = `receipt.role.${role}`
+      const label = translate(key)
+      return `<span class="receipt-role">${escapeHtml(label === key ? role : label)} <strong>$${cost.toFixed(2)}</strong></span>`
+    })
+    .join('')
+
+  const hero =
+    receipt.totalCost != null
+      ? `
+    <div class="receipt-hero">
+      <span class="receipt-total">$${receipt.totalCost.toFixed(2)}</span>
+      <span>${escapeHtml(translate('receipt.totalCost'))}</span>
+      ${
+        receipt.singleFlagshipCost != null
+          ? `<span class="receipt-baseline">$${receipt.singleFlagshipCost.toFixed(2)}</span>`
+          : ''
+      }
+      ${
+        pct != null
+          ? `<span class="receipt-saved">${escapeHtml(translate('receipt.savedPercent', { percent: pct }))}</span>`
+          : ''
+      }
+    </div>`
+      : ''
+
+  return `
+  <div class="section-title">
+    <span>🧾 ${escapeHtml(translate('receipt.title'))}</span>
+  </div>
+  <div class="receipt-card">
+    ${hero}
+    <div class="receipt-grid">${stats.join('')}</div>
+    ${roleRows ? `<div class="receipt-roles">${roleRows}</div>` : ''}
+  </div>
+`
 }
 
 /**
@@ -371,6 +463,86 @@ export function generateTaskPdfHtml(data: TaskPdfData): string {
     .status-cancelled, .status-timeout { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
     .status-running { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
     .status-unknown, .status-skipped { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+
+    .receipt-card {
+      border: 1px solid #a7f3d0;
+      border-radius: 10px;
+      background: #f0fdf4;
+      padding: 12px 14px;
+      margin-bottom: 18px;
+      break-inside: avoid;
+    }
+    .receipt-hero {
+      display: flex;
+      align-items: baseline;
+      gap: 14px;
+      flex-wrap: wrap;
+      padding-bottom: 10px;
+      border-bottom: 1px solid #bbf7d0;
+      margin-bottom: 10px;
+    }
+    .receipt-total {
+      font-size: 22px;
+      font-weight: 800;
+      color: #065f46;
+      font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+    .receipt-baseline {
+      font-size: 13px;
+      color: #94a3b8;
+      text-decoration: line-through;
+      font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+    .receipt-saved {
+      margin-left: auto;
+      font-size: 13px;
+      font-weight: 700;
+      color: #ffffff;
+      background: #16a34a;
+      border-radius: 999px;
+      padding: 3px 11px;
+    }
+    .receipt-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+    .receipt-stat {
+      background: #ffffff;
+      border: 1px solid #d1fae5;
+      border-radius: 6px;
+      padding: 7px 10px;
+    }
+    .receipt-stat-value {
+      font-size: 15px;
+      font-weight: 700;
+      color: #0f172a;
+      font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+    .receipt-stat-label {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #64748b;
+    }
+    .receipt-roles {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    .receipt-role {
+      background: #ffffff;
+      border: 1px solid #d1fae5;
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 11px;
+      color: #334155;
+    }
+    .receipt-role strong {
+      color: #065f46;
+      font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
 
     .section-title {
       font-size: 13px;
@@ -617,6 +789,8 @@ export function generateTaskPdfHtml(data: TaskPdfData): string {
       <div class="info-value">${data.totalTokens > 0 ? `${formatNumber(data.totalTokens)} (↑${formatNumber(data.inputTokens)} ↓${formatNumber(data.outputTokens)})` : '—'}</div>
     </div>
   </div>
+
+  ${buildReceiptSection(data)}
 
   ${
     data.error
@@ -883,6 +1057,39 @@ export function generateTaskPdfBinary(data: TaskPdfData): Uint8Array {
     })
   }
   lines.push({ text: '', bold: false, size: 10, leading: 10 })
+
+  // Cost & quality receipt section
+  if (data.receipt) {
+    const r = data.receipt
+    lines.push({ text: `*** ${translate('receipt.title')} ***`, bold: true, size: 12, leading: 16 })
+    const pct = r.savingsRatio != null ? Math.round(r.savingsRatio * 100) : null
+    if (r.totalCost != null) {
+      const parts = [`${translate('receipt.totalCost')}: $${r.totalCost.toFixed(2)}`]
+      if (r.singleFlagshipCost != null) {
+        parts.push(`${translate('receipt.singleFlagship')}: $${r.singleFlagshipCost.toFixed(2)}`)
+      }
+      if (pct != null) {
+        parts.push(translate('receipt.savedPercent', { percent: pct }))
+      }
+      lines.push({ text: `  ${parts.join('  |  ')}`, bold: true, size: 10 })
+    }
+    lines.push({
+      text: `  ${translate('receipt.duration')}: ${formatDuration(r.durationMs)}  |  ${translate('receipt.filesModified')}: ${r.filesModified.length}  |  ${translate('receipt.commits')}: ${r.commitCount}  |  ${translate('receipt.testPassRate')}: ${r.testPassRate != null ? `${Math.round(r.testPassRate * 100)}%` : '—'}`,
+      bold: false,
+      size: 10,
+    })
+    if (Object.keys(r.roleCosts).length > 0) {
+      const roles = Object.entries(r.roleCosts)
+        .map(([role, cost]) => {
+          const key = `receipt.role.${role}`
+          const label = translate(key)
+          return `${label === key ? role : label} $${cost.toFixed(2)}`
+        })
+        .join('  |  ')
+      lines.push({ text: `  ${roles}`, bold: false, size: 9 })
+    }
+    lines.push({ text: '', bold: false, size: 10, leading: 10 })
+  }
 
   // Error section
   if (data.error) {

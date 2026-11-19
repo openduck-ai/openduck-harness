@@ -293,7 +293,7 @@ fn parse_codex_rate_limit_window(
     let window_minutes = window.get("window_minutes").and_then(Value::as_u64);
     let quota_type = match window_minutes {
         Some(m) if m >= 1440 => "weekly".to_string(),
-        Some(m) if m > 0 => format!("{}h", (m + 59) / 60),
+        Some(m) if m > 0 => format!("{}h", m.div_ceil(60)),
         _ => default_type.to_string(),
     };
     let reset_at = window
@@ -374,7 +374,7 @@ pub fn read_codex_quota_info_from_dir(codex_home_dir: &Path) -> Option<CodexQuot
     }
     let mut files = Vec::new();
     collect_jsonl_files_recursive(&sessions_dir, 0, &mut files);
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|b| std::cmp::Reverse(b.1));
     for (path, _) in files.into_iter().take(5) {
         if let Some(info) = read_codex_quota_from_file(&path) {
             return Some(info);
