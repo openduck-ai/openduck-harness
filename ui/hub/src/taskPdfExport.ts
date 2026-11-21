@@ -8,11 +8,14 @@ import {
 import { i18nInstance, translate } from './i18n/index.ts'
 import { normalizeLocale } from './i18n/locales.ts'
 import { formatDateTime, formatExportDuration, formatNumber } from './i18n/format.ts'
+import { economyHeadline, formatModelUsageLine, receiptFileCount, savingsHeadline } from './receiptCard.ts'
+import type { ModelUsageLine } from './receiptCard.ts'
 
 export interface TaskPdfReceipt {
   status: string
   durationMs: number
   filesModified: string[]
+  filesChanged?: number | null
   commitCount: number
   testPassRate?: number | null
   testSummary?: string | null
@@ -22,6 +25,11 @@ export interface TaskPdfReceipt {
   savings?: number | null
   savingsRatio?: number | null
   modelCosts: Record<string, number>
+  modelUsage?: ModelUsageLine[] | null
+  economyCost?: number | null
+  economyRegularCost?: number | null
+  economySavingsRatio?: number | null
+  economyBaselineModel?: string | null
 }
 
 export interface TaskPdfData {
@@ -318,6 +326,12 @@ function buildReceiptSection(data: TaskPdfData): string {
 
   const pct =
     receipt.savingsRatio != null ? Math.round(receipt.savingsRatio * 100) : null
+  const headline = savingsHeadline(receipt)
+  const economyLine = economyHeadline(receipt)
+  const modelLines = (receipt.modelUsage ?? [])
+    .map((line) => `<div class="receipt-model-line">${escapeHtml(formatModelUsageLine(line))}</div>`)
+    .join('')
+  const fileCount = receiptFileCount(receipt)
 
   const stats: string[] = []
   stats.push(`
@@ -327,7 +341,7 @@ function buildReceiptSection(data: TaskPdfData): string {
     </div>`)
   stats.push(`
     <div class="receipt-stat">
-      <div class="receipt-stat-value">${receipt.filesModified.length}</div>
+      <div class="receipt-stat-value">${fileCount}</div>
       <div class="receipt-stat-label">${translate('receipt.filesModified')}</div>
     </div>`)
   stats.push(`
@@ -367,7 +381,9 @@ function buildReceiptSection(data: TaskPdfData): string {
           ? `<span class="receipt-saved">${escapeHtml(translate('receipt.savedPercent', { percent: pct }))}</span>`
           : ''
       }
-    </div>`
+    </div>
+    ${economyLine ? `<p class="receipt-headline">${escapeHtml(economyLine)}</p>` : ''}
+    ${headline ? `<p class="receipt-headline">${escapeHtml(headline)}</p>` : ''}`
       : ''
 
   return `
@@ -378,6 +394,7 @@ function buildReceiptSection(data: TaskPdfData): string {
     ${hero}
     <div class="receipt-grid">${stats.join('')}</div>
     ${roleRows ? `<div class="receipt-roles">${roleRows}</div>` : ''}
+    ${modelLines ? `<div class="receipt-models">${modelLines}</div>` : ''}
   </div>
 `
 }
@@ -501,6 +518,13 @@ export function generateTaskPdfHtml(data: TaskPdfData): string {
       background: #16a34a;
       border-radius: 999px;
       padding: 3px 11px;
+    }
+    .receipt-headline {
+      margin: 8px 0 0;
+      font-size: 13px;
+      font-weight: 800;
+      color: #166534;
+      font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
     }
     .receipt-grid {
       display: grid;
@@ -1063,7 +1087,14 @@ export function generateTaskPdfBinary(data: TaskPdfData): Uint8Array {
     const r = data.receipt
     lines.push({ text: `*** ${translate('receipt.title')} ***`, bold: true, size: 12, leading: 16 })
     const pct = r.savingsRatio != null ? Math.round(r.savingsRatio * 100) : null
-    if (r.totalCost != null) {
+    const headline = savingsHeadline(r)
+    const economy = economyHeadline(r)
+    if (economy) {
+      lines.push({ text: `  ${economy}`, bold: true, size: 11 })
+    }
+    if (headline) {
+      lines.push({ text: `  ${headline}`, bold: true, size: 11 })
+    } else if (r.totalCost != null) {
       const parts = [`${translate('receipt.totalCost')}: $${r.totalCost.toFixed(2)}`]
       if (r.singleFlagshipCost != null) {
         parts.push(`${translate('receipt.singleFlagship')}: $${r.singleFlagshipCost.toFixed(2)}`)
@@ -1074,7 +1105,7 @@ export function generateTaskPdfBinary(data: TaskPdfData): Uint8Array {
       lines.push({ text: `  ${parts.join('  |  ')}`, bold: true, size: 10 })
     }
     lines.push({
-      text: `  ${translate('receipt.duration')}: ${formatDuration(r.durationMs)}  |  ${translate('receipt.filesModified')}: ${r.filesModified.length}  |  ${translate('receipt.commits')}: ${r.commitCount}  |  ${translate('receipt.testPassRate')}: ${r.testPassRate != null ? `${Math.round(r.testPassRate * 100)}%` : '—'}`,
+      text: `  ${translate('receipt.duration')}: ${formatDuration(r.durationMs)}  |  ${translate('receipt.filesModified')}: ${receiptFileCount(r)}  |  ${translate('receipt.commits')}: ${r.commitCount}  |  ${translate('receipt.testPassRate')}: ${r.testPassRate != null ? `${Math.round(r.testPassRate * 100)}%` : '—'}`,
       bold: false,
       size: 10,
     })
@@ -1087,6 +1118,9 @@ export function generateTaskPdfBinary(data: TaskPdfData): Uint8Array {
         })
         .join('  |  ')
       lines.push({ text: `  ${roles}`, bold: false, size: 9 })
+    }
+    for (const line of r.modelUsage ?? []) {
+      lines.push({ text: `  ${formatModelUsageLine(line).replace(/`/g, '')}`, bold: false, size: 9 })
     }
     lines.push({ text: '', bold: false, size: 10, leading: 10 })
   }

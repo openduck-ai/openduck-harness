@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, RwLock};
 
@@ -413,6 +413,27 @@ fn resolve_call_cost(
         return usage.cost;
     }
     crate::providers::canonical_cost::estimate_model_cost(provider_name, model, &usage.usage)
+        .or_else(|| {
+            openduck_harness::public_prices::cost_usd(
+                provider_name,
+                model,
+                usage.usage.input_tokens.unwrap_or(0) as i64,
+                usage.usage.output_tokens.unwrap_or(0) as i64,
+            )
+        })
+}
+
+fn economy_baseline_model(
+    provider: &Arc<dyn Provider>,
+    adaptive_tier: &Option<String>,
+) -> Option<String> {
+    if adaptive_tier.as_deref() != Some("economy") {
+        return None;
+    }
+    provider
+        .routing_status()
+        .and_then(|status| status.regular_model)
+        .filter(|model| !model.trim().is_empty())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -508,6 +529,7 @@ async fn complete_provider_call(
                     retry_reason: Some("context_length_exceeded".to_string()),
                     is_secondary: if is_secondary { Some(true) } else { None },
                     network_timing: Some(err_timing),
+                    baseline_model: economy_baseline_model(provider, &adaptive_tier),
                     adaptive_tier,
                 });
                 tracing::warn!(
@@ -587,6 +609,7 @@ async fn complete_provider_call(
                             retry_reason: Some("context_length_pruned_failed".to_string()),
                             is_secondary: if is_secondary { Some(true) } else { None },
                             network_timing: Some(fb_timing),
+                            baseline_model: economy_baseline_model(provider, &adaptive_tier),
                             adaptive_tier,
                         });
                         return Err(anyhow::anyhow!(fb_err));
@@ -619,6 +642,7 @@ async fn complete_provider_call(
                     retry_reason: retry_reason.clone(),
                     is_secondary: if is_secondary { Some(true) } else { None },
                     network_timing: Some(err_timing),
+                    baseline_model: economy_baseline_model(provider, &adaptive_tier),
                     adaptive_tier,
                 });
                 return Err(anyhow::anyhow!(e));
@@ -649,6 +673,7 @@ async fn complete_provider_call(
                     retry_reason: retry_reason.clone(),
                     is_secondary: if is_secondary { Some(true) } else { None },
                     network_timing: Some(network_timing),
+                    baseline_model: economy_baseline_model(provider, &adaptive_tier),
                     adaptive_tier,
                 });
                 return Ok(ProviderStepResult {
@@ -674,6 +699,7 @@ async fn complete_provider_call(
                     retry_reason: Some("empty_completion".to_string()),
                     is_secondary: if is_secondary { Some(true) } else { None },
                     network_timing: Some(network_timing),
+                    baseline_model: economy_baseline_model(provider, &adaptive_tier),
                     adaptive_tier,
                 });
                 let delay_ms = empty_turn_retry_delay_ms(empty_retries);
@@ -702,6 +728,7 @@ async fn complete_provider_call(
                     retry_reason: retry_reason.clone(),
                     is_secondary: if is_secondary { Some(true) } else { None },
                     network_timing: Some(network_timing),
+                    baseline_model: economy_baseline_model(provider, &adaptive_tier),
                     adaptive_tier,
                 });
                 return Err(err);
@@ -2831,7 +2858,13 @@ fn write_persisted_run_named(
     }
     let file_path = dir.join(file_name);
     let json = serde_json::to_string_pretty(payload)?;
-    std::fs::write(&file_path, json)?;
+    // Write aside and rename so a crash cannot truncate an existing run file.
+    let tmp_path = dir.join(format!(".{file_name}.tmp"));
+    std::fs::write(&tmp_path, json)?;
+    if let Err(err) = std::fs::rename(&tmp_path, &file_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
     let summary = history_summary_from_payload(&file_path, payload);
     cache_history_summary_file(&file_path, summary.clone());
     append_cached_history_dir(dir, summary);
@@ -3471,6 +3504,327 @@ pub fn read_history_run(run_id: &str, extra_dirs: &[&Path]) -> Result<HarnessRun
     }
 
     Err(anyhow::anyhow!("History run not found: {run_id}"))
+}
+
+/// Options for [`backfill_receipts`].
+///
+/// An empty `dirs` list scans the global runs directory, the legacy
+/// `./harness_runs` directory, and each known project's `.goose/harness_runs`.
+#[derive(Debug, Clone)]
+pub struct ReceiptBackfillOptions {
+    pub dirs: Vec<PathBuf>,
+    /// Rebuild a receipt even when the run already has one.
+    /// Per-call costs that are already stored are kept.
+    pub force: bool,
+    pub dry_run: bool,
+    /// Print one line per updated or failed file to stderr.
+    pub progress: bool,
+}
+
+/// Summary of a receipt backfill pass.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptBackfillReport {
+    pub dry_run: bool,
+    pub scanned: usize,
+    pub updated: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    /// Updated runs whose receipt has a total cost.
+    pub priced: usize,
+    /// Updated runs whose receipt has no total cost.
+    pub unpriced: usize,
+    pub warnings: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug)]
+enum BackfillFileOutcome {
+    Skipped,
+    Updated { total_cost: Option<f64> },
+}
+
+/// Fill missing per-call costs and attach a receipt to one loaded run.
+///
+/// Cost resolution matches the live path: a stored cost wins, otherwise the
+/// canonical pricing registry estimates one from provider, model, and tokens.
+fn rebuild_run_receipt(run: &mut HarnessRunResponseDto) {
+    fill_missing_call_costs(&mut run.trajectory.steps);
+    let stats = openduck_harness::telemetry::TaskProviderStats::from_steps(
+        &run.trajectory.steps,
+        Some(&run.trajectory.policy_name),
+    );
+    let completed_subtasks = run
+        .continuation
+        .as_ref()
+        .map(|checkpoint| checkpoint.completed_subtasks.clone())
+        .unwrap_or_default();
+    let receipt = openduck_harness::receipt::build_receipt(
+        &run.task_id,
+        run.status,
+        run.duration_ms,
+        run.step_count,
+        run.tool_calls_count,
+        &run.trajectory.steps,
+        Some(&stats),
+        &completed_subtasks,
+    );
+    run.trajectory.provider_stats = Some(stats.clone());
+    run.provider_stats = Some(stats);
+    run.receipt = Some(receipt);
+}
+
+fn fill_missing_call_costs(steps: &mut [TrajectoryStep]) {
+    for step in steps {
+        let Some(calls) = step.provider_calls.as_mut() else {
+            continue;
+        };
+        for call in calls {
+            if call.cost.is_some() {
+                continue;
+            }
+            let Some(summary) = call.token_usage.as_ref() else {
+                continue;
+            };
+            let usage = openduck_providers::conversation::token_usage::Usage {
+                input_tokens: summary.input_tokens,
+                output_tokens: summary.output_tokens,
+                total_tokens: summary.total_tokens,
+                cache_read_input_tokens: None,
+                cache_write_input_tokens: None,
+            };
+            if let Some(cost) = crate::providers::canonical_cost::estimate_model_cost(
+                &call.provider,
+                &call.model,
+                &usage,
+            ) {
+                call.cost = Some(cost);
+            }
+        }
+    }
+}
+
+fn default_backfill_hints(warnings: &mut Vec<String>) -> Vec<PathBuf> {
+    let mut hints = vec![global_runs_dir(), PathBuf::from(LEGACY_HARNESS_RUNS_DIR)];
+    match crate::sources::list_sources(
+        Some(openduck_sdk_types::custom_requests::SourceType::Project),
+        None,
+        false,
+    ) {
+        Ok(projects) => {
+            for project in projects {
+                let Some(values) = project
+                    .properties
+                    .get("workingDirs")
+                    .and_then(|value| value.as_array())
+                else {
+                    continue;
+                };
+                for value in values {
+                    if let Some(path) = value.as_str() {
+                        hints.push(PathBuf::from(path));
+                    }
+                }
+            }
+        }
+        Err(err) => warnings.push(format!("could not list projects: {err}")),
+    }
+    hints
+}
+
+fn expand_runs_hint(hint: &Path) -> Vec<PathBuf> {
+    if hint.is_file() {
+        return vec![hint.to_path_buf()];
+    }
+    if hint.file_name().and_then(|name| name.to_str()) == Some("harness_runs") {
+        return vec![hint.to_path_buf()];
+    }
+    let mut dirs = Vec::new();
+    let project = hint.join(PROJECT_HARNESS_RUNS_REL);
+    let legacy = hint.join(LEGACY_HARNESS_RUNS_DIR);
+    let mut nested = false;
+    if project.is_dir() {
+        dirs.push(project);
+        nested = true;
+    }
+    if legacy.is_dir() {
+        dirs.push(legacy);
+        nested = true;
+    }
+    if !nested && hint.is_dir() && dir_contains_persisted_run(hint) {
+        dirs.push(hint.to_path_buf());
+    }
+    dirs
+}
+
+fn dir_contains_persisted_run(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        path.extension().and_then(|ext| ext.to_str()) == Some("json")
+            && file_looks_like_persisted_run(&path)
+    })
+}
+
+fn file_looks_like_persisted_run(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0_u8; 65_536];
+    let Ok(n) = file.read(&mut buf) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&buf[..n]);
+    text.contains("\"runResponse\"") || text.contains("\"run_response\"")
+}
+
+fn collect_backfill_targets(hints: &[PathBuf], warnings: &mut Vec<String>) -> Vec<PathBuf> {
+    let owned;
+    let hints = if hints.is_empty() {
+        owned = default_backfill_hints(warnings);
+        owned.as_slice()
+    } else {
+        hints
+    };
+    let mut targets = Vec::new();
+    let mut seen = HashSet::new();
+    for hint in hints {
+        for target in expand_runs_hint(hint) {
+            let key = target.canonicalize().unwrap_or_else(|_| target.clone());
+            if seen.insert(key) {
+                targets.push(target);
+            }
+        }
+    }
+    targets
+}
+
+fn list_run_json_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
+        let path = entry.path();
+        if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn backfill_run_file(path: &Path, force: bool, dry_run: bool) -> Result<BackfillFileOutcome> {
+    // Load the stored envelope. `read_history_run` injects a failure banner
+    // into `final_answer`, and writing that back would change the run text.
+    let content =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut persisted: PersistedHarnessRun =
+        serde_json::from_str(&content).with_context(|| format!("parsing {}", path.display()))?;
+    if persisted.run_response.receipt.is_some() && !force {
+        return Ok(BackfillFileOutcome::Skipped);
+    }
+    rebuild_run_receipt(&mut persisted.run_response);
+    let total_cost = persisted
+        .run_response
+        .receipt
+        .as_ref()
+        .and_then(|receipt| receipt.total_cost);
+    if !dry_run {
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| anyhow!("run file name is not valid UTF-8"))?;
+        let dir = path
+            .parent()
+            .ok_or_else(|| anyhow!("run path has no parent directory"))?;
+        write_persisted_run_named(dir, file_name, &persisted)?;
+    }
+    Ok(BackfillFileOutcome::Updated { total_cost })
+}
+
+/// Rebuild receipts for persisted harness runs that do not have one.
+///
+/// Each run is loaded, missing `providerCalls[].cost` values are estimated,
+/// `providerStats` is rebuilt from those calls, and `receipt` is written back
+/// into the same JSON file. Rewriting changes mtime and size, so the history
+/// summary cache treats the file as new.
+pub fn backfill_receipts(options: &ReceiptBackfillOptions) -> Result<ReceiptBackfillReport> {
+    let mut warnings = Vec::new();
+    let targets = collect_backfill_targets(&options.dirs, &mut warnings);
+    let mut report = ReceiptBackfillReport {
+        dry_run: options.dry_run,
+        scanned: 0,
+        updated: 0,
+        skipped: 0,
+        failed: 0,
+        priced: 0,
+        unpriced: 0,
+        warnings,
+        errors: Vec::new(),
+    };
+    let mut seen_files = HashSet::new();
+    for target in targets {
+        let files = if target.is_file() {
+            vec![target.clone()]
+        } else if !target.exists() {
+            continue;
+        } else {
+            match list_run_json_files(&target) {
+                Ok(files) => files,
+                Err(err) => {
+                    report.failed += 1;
+                    report.errors.push(err.to_string());
+                    if options.progress {
+                        eprintln!("failed {}: {err:#}", target.display());
+                    }
+                    continue;
+                }
+            }
+        };
+        if options.progress && !files.is_empty() {
+            eprintln!("scanning {}", target.display());
+        }
+        for path in files {
+            let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if !seen_files.insert(key) {
+                continue;
+            }
+            report.scanned += 1;
+            match backfill_run_file(&path, options.force, options.dry_run) {
+                Ok(BackfillFileOutcome::Skipped) => report.skipped += 1,
+                Ok(BackfillFileOutcome::Updated { total_cost }) => {
+                    report.updated += 1;
+                    if total_cost.is_some() {
+                        report.priced += 1;
+                    } else {
+                        report.unpriced += 1;
+                    }
+                    if options.progress {
+                        let cost = match total_cost {
+                            Some(cost) => format!("${cost:.4}"),
+                            None => "unavailable".to_string(),
+                        };
+                        let verb = if options.dry_run {
+                            "would update"
+                        } else {
+                            "updated"
+                        };
+                        eprintln!("{verb} {} (total cost {cost})", path.display());
+                    }
+                }
+                Err(err) => {
+                    report.failed += 1;
+                    report.errors.push(format!("{}: {err:#}", path.display()));
+                    if options.progress {
+                        eprintln!("failed {}: {err:#}", path.display());
+                    }
+                }
+            }
+        }
+    }
+    Ok(report)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -5080,15 +5434,23 @@ mod tests {
             step_count: 2,
             tool_calls_count: 1,
             files_modified: vec!["src/retry.rs".into(), "src/scheduler.rs".into()],
+            files_changed: 2,
             commit_count: 2,
             test_pass_rate: Some(1.0),
             test_summary: Some("3 test suites".into()),
             total_cost: Some(1.15),
             role_costs,
-            single_flagship_cost: None,
-            savings: None,
-            savings_ratio: None,
+            single_flagship_cost: Some(9.80),
+            flagship_model: "gpt-5-pro".into(),
+            savings: Some(8.65),
+            savings_ratio: Some(0.882),
             model_costs: std::collections::BTreeMap::new(),
+            model_usage: Vec::new(),
+            economy_cost: None,
+            economy_regular_cost: None,
+            economy_savings: None,
+            economy_savings_ratio: None,
+            economy_baseline_model: String::new(),
         });
 
         let json = serde_json::to_value(&dto).expect("dto must serialize");
@@ -6565,5 +6927,357 @@ mod tests {
         let list_dto = HarnessHistoryListResponseDto::List(items);
         let list_json = serde_json::to_string(&list_dto).unwrap();
         assert!(list_json.starts_with('['));
+    }
+
+    fn backfill_options(dirs: Vec<PathBuf>) -> ReceiptBackfillOptions {
+        ReceiptBackfillOptions {
+            dirs,
+            force: false,
+            dry_run: false,
+            progress: false,
+        }
+    }
+
+    fn load_envelope(path: &Path) -> PersistedHarnessRun {
+        let content = std::fs::read_to_string(path).unwrap();
+        serde_json::from_str(&content).unwrap()
+    }
+
+    fn write_run(dir: &Path, file_name: &str, run: HarnessRunResponseDto) -> PathBuf {
+        write_persisted_run_named(
+            dir,
+            file_name,
+            &PersistedHarnessRun {
+                job_type: "task".into(),
+                started_at: "2026-08-01T00:00:00Z".into(),
+                project_slug: Some("acme".into()),
+                error: Some("kept".into()),
+                run_response: run,
+            },
+        )
+        .unwrap()
+    }
+
+    fn run_with_provider_call(
+        provider: &str,
+        model: &str,
+        cost: Option<f64>,
+    ) -> HarnessRunResponseDto {
+        let mut run = sample_run_dto("task-old");
+        run.step_count = 1;
+        run.tool_calls_count = 1;
+        run.duration_ms = 1_500;
+        run.continuation = Some(openduck_harness::ContinuationCheckpoint {
+            task_id: "task-old".into(),
+            source_job_id: "job-old".into(),
+            created_at: Utc::now(),
+            stop_reason: openduck_harness::ContinuationStopReason::Failure,
+            error: None,
+            compacted_summary: String::new(),
+            completed_subtasks: vec![openduck_harness::SubtaskOutcome {
+                subtask_id: "sub-1".into(),
+                title: "Write notes".into(),
+                status: RunStatus::Success,
+                modified_files: vec!["notes/from-subtask.txt".into()],
+                summary: String::new(),
+                step_count: 1,
+                steps_taken: 1,
+                output_check: None,
+            }],
+            resume_subtask_id: None,
+            subtask_plan: Vec::new(),
+            step_count: 1,
+            advisor_sessions: HashMap::new(),
+        });
+        run.trajectory.steps = vec![TrajectoryStep {
+            step_number: 1,
+            timestamp: Utc::now(),
+            action: AgentAction::CallTools(vec![ToolCallRequest::new(
+                "call-1",
+                "write_file",
+                serde_json::json!({"path": "src/main.rs"}),
+            )]),
+            tool_results: Some(vec![openduck_harness::ToolCallResponse {
+                id: "call-1".into(),
+                name: "write_file".into(),
+                output: "wrote".into(),
+                is_error: false,
+            }]),
+            duration_ms: 20,
+            token_usage: None,
+            llm_request: None,
+            llm_response: None,
+            judgments: None,
+            provider_calls: Some(vec![openduck_harness::telemetry::ProviderCallRecord {
+                provider: provider.into(),
+                model: model.into(),
+                latency_ms: 100,
+                success: true,
+                error: None,
+                token_usage: Some(openduck_harness::telemetry::TokenUsageSummary {
+                    input_tokens: Some(1_000_000),
+                    output_tokens: Some(1_000_000),
+                    total_tokens: Some(2_000_000),
+                }),
+                cost,
+                retry_attempt: None,
+                retry_reason: None,
+                is_secondary: None,
+                network_timing: None,
+                adaptive_tier: None,
+                baseline_model: None,
+            }]),
+        }];
+        run
+    }
+
+    fn pricing_usage() -> openduck_providers::conversation::token_usage::Usage {
+        openduck_providers::conversation::token_usage::Usage {
+            input_tokens: Some(1_000_000),
+            output_tokens: Some(1_000_000),
+            total_tokens: Some(2_000_000),
+            cache_read_input_tokens: None,
+            cache_write_input_tokens: None,
+        }
+    }
+
+    #[test]
+    fn backfill_receipts_prices_known_model_and_skips_second_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_run(
+            tmp.path(),
+            "old-deepseek.json",
+            run_with_provider_call("receipt-backfill-test", "deepseek-v4-flash", None),
+        );
+        let expected = crate::providers::canonical_cost::estimate_model_cost(
+            "receipt-backfill-test",
+            "deepseek-v4-flash",
+            &pricing_usage(),
+        )
+        .expect("deepseek-v4-flash resolves through the canonical registry");
+
+        let report = backfill_receipts(&backfill_options(vec![tmp.path().to_path_buf()])).unwrap();
+        assert_eq!(report.scanned, 1);
+        assert_eq!(report.updated, 1);
+        assert_eq!(report.skipped, 0);
+        assert_eq!(report.priced, 1);
+        assert!(report.errors.is_empty());
+
+        let loaded = load_envelope(&path);
+        assert_eq!(loaded.job_type, "task");
+        assert_eq!(loaded.started_at, "2026-08-01T00:00:00Z");
+        assert_eq!(loaded.project_slug.as_deref(), Some("acme"));
+        assert_eq!(loaded.error.as_deref(), Some("kept"));
+        let receipt = loaded.run_response.receipt.expect("receipt");
+        let cost = receipt.total_cost.expect("total cost");
+        assert!((cost - expected).abs() < 1e-9);
+        assert_eq!(
+            loaded.run_response.provider_stats.unwrap().total_cost,
+            Some(cost)
+        );
+        let call_cost = loaded.run_response.trajectory.steps[0]
+            .provider_calls
+            .as_ref()
+            .unwrap()[0]
+            .cost;
+        assert_eq!(call_cost, Some(cost));
+        assert_eq!(
+            receipt.files_modified,
+            vec![
+                "src/main.rs".to_string(),
+                "notes/from-subtask.txt".to_string()
+            ]
+        );
+        assert!((receipt.single_flagship_cost.unwrap() - 75.0).abs() < 1e-6);
+
+        let again = std::fs::read_to_string(&path).unwrap();
+        let second = backfill_receipts(&backfill_options(vec![tmp.path().to_path_buf()])).unwrap();
+        assert_eq!(second.scanned, 1);
+        assert_eq!(second.updated, 0);
+        assert_eq!(second.skipped, 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), again);
+    }
+
+    #[test]
+    fn backfill_receipts_unresolved_model_keeps_quality_stats() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_run(
+            tmp.path(),
+            "old-luna.json",
+            run_with_provider_call("receipt-backfill-test", "gpt-6-luna", None),
+        );
+        let report = backfill_receipts(&backfill_options(vec![tmp.path().to_path_buf()])).unwrap();
+        assert_eq!(report.updated, 1);
+        assert_eq!(report.unpriced, 1);
+        assert_eq!(report.priced, 0);
+
+        let loaded = load_envelope(&path);
+        let receipt = loaded.run_response.receipt.expect("receipt");
+        assert!(receipt.total_cost.is_none());
+        assert!(loaded.run_response.trajectory.steps[0]
+            .provider_calls
+            .as_ref()
+            .unwrap()[0]
+            .cost
+            .is_none());
+        assert_eq!(
+            receipt.files_modified,
+            vec!["src/main.rs", "notes/from-subtask.txt"]
+        );
+        assert_eq!(receipt.duration_ms, 1_500);
+        assert!((receipt.single_flagship_cost.unwrap() - 75.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn backfill_receipts_keeps_existing_call_cost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_run(
+            tmp.path(),
+            "priced.json",
+            run_with_provider_call("receipt-backfill-test", "deepseek-v4-flash", Some(1.25)),
+        );
+        let report = backfill_receipts(&backfill_options(vec![tmp.path().to_path_buf()])).unwrap();
+        assert_eq!(report.priced, 1);
+        let loaded = load_envelope(&path);
+        assert_eq!(
+            loaded.run_response.trajectory.steps[0]
+                .provider_calls
+                .as_ref()
+                .unwrap()[0]
+                .cost,
+            Some(1.25)
+        );
+        assert_eq!(loaded.run_response.receipt.unwrap().total_cost, Some(1.25));
+    }
+
+    #[test]
+    fn backfill_receipts_force_rebuilds_tampered_receipt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_run(
+            tmp.path(),
+            "tampered.json",
+            run_with_provider_call("receipt-backfill-test", "deepseek-v4-flash", None),
+        );
+        backfill_receipts(&backfill_options(vec![tmp.path().to_path_buf()])).unwrap();
+        let mut tampered = load_envelope(&path);
+        tampered.run_response.receipt.as_mut().unwrap().total_cost = Some(12_345.0);
+        write_persisted_run_named(tmp.path(), "tampered.json", &tampered).unwrap();
+
+        let skipped = backfill_receipts(&backfill_options(vec![tmp.path().to_path_buf()])).unwrap();
+        assert_eq!(skipped.skipped, 1);
+        assert_eq!(skipped.updated, 0);
+        assert_eq!(
+            load_envelope(&path)
+                .run_response
+                .receipt
+                .unwrap()
+                .total_cost,
+            Some(12_345.0)
+        );
+
+        let mut forced = backfill_options(vec![tmp.path().to_path_buf()]);
+        forced.force = true;
+        let report = backfill_receipts(&forced).unwrap();
+        assert_eq!(report.updated, 1);
+        let cost = load_envelope(&path)
+            .run_response
+            .receipt
+            .unwrap()
+            .total_cost
+            .unwrap();
+        assert!(cost < 100.0);
+    }
+
+    #[test]
+    fn backfill_receipts_scans_project_runs_and_ignores_root_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("package.json"), "{\"name\":\"nope\"}").unwrap();
+        let project_runs = tmp.path().join(".goose").join("harness_runs");
+        let legacy_runs = tmp.path().join("harness_runs");
+        write_run(
+            &project_runs,
+            "project.json",
+            run_with_provider_call("opencode_go", "gpt-6-luna", None),
+        );
+        write_run(
+            &legacy_runs,
+            "legacy.json",
+            sample_run_dto("legacy-no-calls"),
+        );
+        let outside = tempfile::tempdir().unwrap();
+        write_run(
+            outside.path(),
+            "outside.json",
+            run_with_provider_call("opencode_go", "gpt-6-luna", None),
+        );
+
+        let report = backfill_receipts(&backfill_options(vec![tmp.path().to_path_buf()])).unwrap();
+        assert_eq!(report.scanned, 2);
+        assert_eq!(report.updated, 2);
+        assert_eq!(report.failed, 0);
+        assert!(load_envelope(&project_runs.join("project.json"))
+            .run_response
+            .receipt
+            .is_some());
+        assert!(load_envelope(&legacy_runs.join("legacy.json"))
+            .run_response
+            .receipt
+            .is_some());
+        assert!(load_envelope(&outside.path().join("outside.json"))
+            .run_response
+            .receipt
+            .is_none());
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("package.json")).unwrap(),
+            "{\"name\":\"nope\"}"
+        );
+    }
+
+    #[test]
+    fn backfill_receipts_dry_run_does_not_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_run(
+            tmp.path(),
+            "dry.json",
+            run_with_provider_call("receipt-backfill-test", "deepseek-v4-flash", None),
+        );
+        let before = std::fs::read_to_string(&path).unwrap();
+        let mut options = backfill_options(vec![path.clone()]);
+        options.dry_run = true;
+        let report = backfill_receipts(&options).unwrap();
+        assert!(report.dry_run);
+        assert_eq!(report.scanned, 1);
+        assert_eq!(report.updated, 1);
+        assert_eq!(report.priced, 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn backfill_receipts_legacy_run_without_provider_calls() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut run = sample_run_dto("legacy");
+        run.trajectory.steps = vec![TrajectoryStep {
+            step_number: 1,
+            timestamp: Utc::now(),
+            action: AgentAction::CallTools(vec![ToolCallRequest::new(
+                "call-1",
+                "write_file",
+                serde_json::json!({"path": "README.md"}),
+            )]),
+            tool_results: None,
+            duration_ms: 5,
+            token_usage: None,
+            llm_request: None,
+            llm_response: None,
+            judgments: None,
+            provider_calls: None,
+        }];
+        let path = write_run(tmp.path(), "legacy-nocalls.json", run);
+        let report = backfill_receipts(&backfill_options(vec![tmp.path().to_path_buf()])).unwrap();
+        assert_eq!(report.unpriced, 1);
+        let receipt = load_envelope(&path).run_response.receipt.unwrap();
+        assert!(receipt.total_cost.is_none());
+        assert!(receipt.single_flagship_cost.is_none());
+        assert_eq!(receipt.files_modified, vec!["README.md".to_string()]);
     }
 }

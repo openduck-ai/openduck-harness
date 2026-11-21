@@ -11,6 +11,7 @@ description = "OpenDuck agent harness runtime, evaluation engine, sandboxing, an
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
+openduck-provider-types = { version = "0.1.0-alpha.6", path = "../openduck-provider-types", default-features = false }
 chrono = { workspace = true, features = ["clock"] }
 futures.workspace = true
 regex.workspace = true

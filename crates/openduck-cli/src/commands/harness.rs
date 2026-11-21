@@ -28,6 +28,18 @@ pub enum HarnessCommand {
 
     /// Show recent harness memory monitor events
     MemoryLog(MemoryLogArgs),
+
+    /// Rebuild cost and quality receipts for persisted harness runs
+    #[command(
+        about = "Rebuild cost and quality receipts for persisted harness runs",
+        long_about = "Reads harness run JSON files and writes a receipt onto each run that does not have one.\n\
+Runs recorded before receipts existed have no receipt field. Missing per-call cost is estimated\n\
+from the canonical pricing registry, the same way a live run prices a call. A stored cost is kept.\n\
+Models that do not resolve still get a receipt (files, commits, tests, duration) with no total cost.\n\n\
+With no --dir, scans the global runs directory, ./harness_runs, and each project's .goose/harness_runs.\n\
+Rewriting a run changes its mtime and size, so the history summary cache refreshes on the next read."
+    )]
+    BackfillReceipts(BackfillReceiptsArgs),
 }
 
 #[derive(Debug, Args)]
@@ -124,6 +136,28 @@ pub struct MemoryLogArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct BackfillReceiptsArgs {
+    /// Runs directory, project root, or a single run JSON file. Repeatable.
+    /// When omitted, scans the global runs directory, ./harness_runs, and
+    /// each known project's .goose/harness_runs.
+    #[arg(long, action = clap::ArgAction::Append)]
+    pub dir: Vec<PathBuf>,
+
+    /// Rebuild receipts even when one is already stored.
+    /// Existing per-call costs are kept.
+    #[arg(long)]
+    pub force: bool,
+
+    /// Report what would change without writing files
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Print the summary as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct ReplayArgs {
     /// Path to the recorded cassette file (.json)
     #[arg(short, long)]
@@ -140,7 +174,44 @@ pub async fn handle_harness_command(command: HarnessCommand) -> Result<()> {
         HarnessCommand::Run(args) => handle_run(args).await,
         HarnessCommand::Replay(args) => handle_replay(args).await,
         HarnessCommand::MemoryLog(args) => handle_memory_log(args),
+        HarnessCommand::BackfillReceipts(args) => handle_backfill_receipts(args),
     }
+}
+
+fn handle_backfill_receipts(args: BackfillReceiptsArgs) -> Result<()> {
+    let report = openduck::control::harness::backfill_receipts(
+        &openduck::control::harness::ReceiptBackfillOptions {
+            dirs: args.dir,
+            force: args.force,
+            dry_run: args.dry_run,
+            progress: !args.json,
+        },
+    )?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        let verb = if report.dry_run {
+            "Would update"
+        } else {
+            "Updated"
+        };
+        println!("Scanned {}", report.scanned);
+        println!("{verb} {}", report.updated);
+        println!("Skipped {}", report.skipped);
+        println!("Failed {}", report.failed);
+        println!("With cost {}", report.priced);
+        println!("Without cost {}", report.unpriced);
+        for warning in &report.warnings {
+            println!("warning: {warning}");
+        }
+        for error in &report.errors {
+            println!("error: {error}");
+        }
+    }
+    if report.failed > 0 {
+        anyhow::bail!("{} run file(s) failed", report.failed);
+    }
+    Ok(())
 }
 
 fn handle_memory_log(args: MemoryLogArgs) -> Result<()> {
@@ -238,7 +309,7 @@ fn print_receipt(res: &TaskExecutionResult) {
         &completed_subtasks,
     );
     println!();
-    println!("{}", openduck_harness::receipt::render_markdown(&receipt));
+    println!("{}", openduck_harness::receipt::render_terminal(&receipt));
 }
 
 async fn handle_run(args: RunArgs) -> Result<()> {
@@ -394,6 +465,7 @@ async fn handle_run(args: RunArgs) -> Result<()> {
                 .with_tool_extension(tui_ext);
             let res = harness.run_task(&task_spec).await?;
             println!("Task finished with status: {:?}", res.status);
+            print_receipt(&res);
             if let Some(ans) = res.final_answer {
                 println!("\nConclusion:\n{}", ans);
             }

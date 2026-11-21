@@ -375,6 +375,12 @@ pub struct ProviderRoutingStatus {
     pub last_is_probe: bool,
     pub last_switch_reason: String,
     pub config_version: u64,
+    /// Model the adaptive router would have used on the regular tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regular_model: Option<String>,
+    /// Model the adaptive router would have used on the economy tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub economy_model: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

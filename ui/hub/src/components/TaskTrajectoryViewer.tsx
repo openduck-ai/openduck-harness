@@ -33,7 +33,7 @@ import { AgentLogTranscript } from './AgentLogTranscript.tsx'
 import { FilePreviewModal } from './FilePreviewModal.tsx'
 import { CopyLinkButton } from './CopyLinkButton.tsx'
 import { ProviderStatsDashboard } from './ProviderStatsDashboard.tsx'
-import { ReceiptDashboard } from './ReceiptDashboard.tsx'
+import { ReceiptBanner, ReceiptDashboard } from './ReceiptDashboard.tsx'
 import { formatSelectionExtraPrompt } from '../dynamicPrompt.ts'
 import {
   DynamicPromptRunNotice,
@@ -1108,6 +1108,9 @@ export function TaskTrajectoryViewer({
             </div>
           )}
         </div>
+        {run.receipt && viewMode !== 'receipt' && (
+          <ReceiptBanner receipt={run.receipt} onOpen={() => setViewMode('receipt')} />
+        )}
       </div>
 
       {/* Continuable Run Warning Banner */}

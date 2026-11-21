@@ -124,6 +124,8 @@ impl AgentRoutingHandle {
             last_is_probe: false,
             last_switch_reason: "fixed provider".to_string(),
             config_version: snap.version,
+            regular_model: None,
+            economy_model: None,
         })
     }
 }

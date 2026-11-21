@@ -1,6 +1,7 @@
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use openduck_harness::runtime::HarnessToolExtension;
 use openduck_harness::types::{ToolCallRequest, ToolCallResponse, ToolDefinition};
+use openduck_mcp::tui_session::usage::TuiTokenUsage;
 use openduck_mcp::tui_session::{AgentCliKind, TuiPaneState, TuiSessionManager};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -8,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::control::tui_management::{
-    QuotaSnapshotRecord, TuiManagementService, DEFAULT_QUOTA_STALE_AFTER_SECONDS,
+    DEFAULT_QUOTA_STALE_AFTER_SECONDS, QuotaSnapshotRecord, TuiManagementService,
 };
 use chrono::{DateTime, Utc};
 
@@ -29,6 +30,21 @@ impl QuotaGate for TuiManagementService {
     async fn cached(&self, agent: &str) -> Result<Option<QuotaSnapshotRecord>> {
         self.check_agent_quota(agent, None).await
     }
+}
+
+fn with_tui_usage(mut output: String, usage: &[TuiTokenUsage]) -> String {
+    if usage.is_empty() {
+        return output;
+    }
+    let Ok(json) = serde_json::to_string(&serde_json::json!({ "usage": usage })) else {
+        return output;
+    };
+    if !output.ends_with('\n') {
+        output.push('\n');
+    }
+    output.push('\n');
+    output.push_str(&json);
+    output
 }
 
 fn is_fresh(record: &QuotaSnapshotRecord, now: DateTime<Utc>) -> bool {
@@ -79,7 +95,10 @@ async fn enforce_quota_admission(
         refresh().await;
         record = gate.cached(agent).await.ok().flatten();
     }
-    match record.as_ref().and_then(|r| blocking_reset(r, now).map(|t| (r, t))) {
+    match record
+        .as_ref()
+        .and_then(|r| blocking_reset(r, now).map(|t| (r, t)))
+    {
         Some((r, reset)) => Err(anyhow!(
             "Cannot use agent '{agent}': hit {} limit (resets at {}). Agent is suspended until quota resets.",
             r.quota_type,
@@ -285,12 +304,15 @@ impl TuiAgentHarnessExtension {
             Ok(ToolCallResponse {
                 id: call.id.clone(),
                 name: call.name.clone(),
-                output: format!(
-                    "Session started: {}\nAttach command: {}\nState: {}\nResponse:\n{}",
-                    rec.session_name,
-                    turn.attach_command,
-                    turn.state.label(),
-                    output
+                output: with_tui_usage(
+                    format!(
+                        "Session started: {}\nAttach command: {}\nState: {}\nResponse:\n{}",
+                        rec.session_name,
+                        turn.attach_command,
+                        turn.state.label(),
+                        output
+                    ),
+                    &turn.usage,
                 ),
                 is_error: false,
             })
@@ -365,11 +387,14 @@ impl TuiAgentHarnessExtension {
         Ok(ToolCallResponse {
             id: call.id.clone(),
             name: call.name.clone(),
-            output: format!(
-                "Session: {}\nState: {}\nResponse:\n{}",
-                session_id,
-                turn.state.label(),
-                output
+            output: with_tui_usage(
+                format!(
+                    "Session: {}\nState: {}\nResponse:\n{}",
+                    session_id,
+                    turn.state.label(),
+                    output
+                ),
+                &turn.usage,
             ),
             is_error: is_quota_exceeded,
         })
@@ -414,11 +439,14 @@ impl TuiAgentHarnessExtension {
         Ok(ToolCallResponse {
             id: call.id.clone(),
             name: call.name.clone(),
-            output: format!(
-                "Session: {}\nState: {}\n{}",
-                session_id,
-                turn.state.label(),
-                text
+            output: with_tui_usage(
+                format!(
+                    "Session: {}\nState: {}\n{}",
+                    session_id,
+                    turn.state.label(),
+                    text
+                ),
+                &turn.usage,
             ),
             is_error: false,
         })
@@ -757,7 +785,9 @@ impl HarnessToolExtension for TuiAgentHarnessExtension {
                     || err_msg.contains("quota limit")
                     || err_msg.contains("suspended until quota")
                 {
-                    format!("{err_msg}\nTip: Please switch to an alternative agent (e.g. 'agy', 'codex', 'claude').")
+                    format!(
+                        "{err_msg}\nTip: Please switch to an alternative agent (e.g. 'agy', 'codex', 'claude')."
+                    )
                 } else {
                     format!("Error in tool '{}': {err_msg}", call.name)
                 };
@@ -903,9 +933,11 @@ mod quota_gate_tests {
 
         let r = record(Some(now + chrono::Duration::hours(1)), true);
         let g = gate(false, Some(r.clone()), Some(r));
-        assert!(enforce_quota_admission(&g, "grok", false, now)
-            .await
-            .is_err());
+        assert!(
+            enforce_quota_admission(&g, "grok", false, now)
+                .await
+                .is_err()
+        );
         assert_eq!(*g.refreshed.lock().unwrap(), 1);
     }
 
@@ -936,8 +968,10 @@ mod quota_gate_tests {
         let mut r = record(Some(now + chrono::Duration::hours(1)), true);
         r.observed_at = (now - chrono::Duration::seconds(30)).to_rfc3339();
         let g = gate(true, Some(r.clone()), Some(r));
-        assert!(enforce_quota_admission(&g, "grok", true, now)
-            .await
-            .is_err());
+        assert!(
+            enforce_quota_admission(&g, "grok", true, now)
+                .await
+                .is_err()
+        );
     }
 }

@@ -1199,10 +1199,12 @@ mod tests {
         assert!(draft.large_task);
         assert_eq!(draft.complexity, "complex");
         assert_eq!(draft.subtasks.len(), 3);
-        assert!(draft.subtasks.iter().all(|subtask| subtask
-            .expected_outputs
-            .as_ref()
-            .is_some_and(|outputs| !outputs.is_empty())));
+        assert!(draft.subtasks.iter().all(|subtask| {
+            subtask
+                .expected_outputs
+                .as_ref()
+                .is_some_and(|outputs| !outputs.is_empty())
+        }));
     }
 
     #[test]

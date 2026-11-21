@@ -1381,13 +1381,38 @@ export interface CostQualityReceipt {
   stepCount: number
   toolCallsCount: number
   filesModified: string[]
+  /** Named paths, or a higher count taken from `git diff --stat`. */
+  filesChanged?: number | null
   commitCount: number
   testPassRate?: number | null
   testSummary?: string | null
   totalCost?: number | null
   roleCosts: Record<string, number>
   singleFlagshipCost?: number | null
+  /** Published model id used for `singleFlagshipCost`. */
+  flagshipModel?: string | null
   savings?: number | null
   savingsRatio?: number | null
   modelCosts: Record<string, number>
+  /** Token counts per model, including tui_agent sessions. */
+  modelUsage?: ModelUsageLine[] | null
+  /** Dollars spent on adaptive-router economy-tier calls. */
+  economyCost?: number | null
+  /** What those tokens would have cost on the regular-tier model. */
+  economyRegularCost?: number | null
+  economySavings?: number | null
+  economySavingsRatio?: number | null
+  economyBaselineModel?: string | null
+}
+
+export interface ModelUsageLine {
+  provider: string
+  model: string
+  adaptiveTier?: string | null
+  calls: number
+  inputTokens: number
+  outputTokens: number
+  cost?: number | null
+  /** `provider` for a billed call, `tui` for a tui_agent session. */
+  source?: string | null
 }

@@ -13,6 +13,7 @@ use super::profiles::{
     TuiPaneState, TuiSessionConfig, TuiSessionSummary, TuiTurnResult,
 };
 use super::screen::{strip_ansi_codes, QuiescenceDetector};
+use super::usage::{self, TuiTokenUsage, TuiUsageCursor};
 
 const MAX_SUBMISSION_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_READ_WAIT_SECS: u64 = 30;
@@ -53,6 +54,7 @@ pub struct TuiSessionHandle {
     pub prompt_operation: Mutex<()>,
     pub last_submission: Mutex<Option<Instant>>,
     pub last_tool_read: Mutex<Option<ToolReadMark>>,
+    pub usage_cursor: Mutex<TuiUsageCursor>,
 }
 
 impl TuiSessionHandle {
@@ -153,6 +155,34 @@ impl TuiSessionHandle {
 
     pub async fn active_model(&self) -> Option<String> {
         self.active_model.lock().await.clone()
+    }
+
+    async fn prime_usage_cursor(&self) {
+        let cwd = self.config.cwd.clone();
+        let resume = self.config.resume_id.clone();
+        let model = self
+            .active_model
+            .lock()
+            .await
+            .clone()
+            .or_else(|| self.config.model.clone());
+        let kind = self.profile.kind();
+        let mut cursor = self.usage_cursor.lock().await;
+        usage::prime(kind, &cwd, resume.as_deref(), model.as_deref(), &mut cursor);
+    }
+
+    async fn take_usage(&self) -> Vec<TuiTokenUsage> {
+        let cwd = self.config.cwd.clone();
+        let resume = self.config.resume_id.clone();
+        let model = self
+            .active_model
+            .lock()
+            .await
+            .clone()
+            .or_else(|| self.config.model.clone());
+        let kind = self.profile.kind();
+        let mut cursor = self.usage_cursor.lock().await;
+        usage::pull(kind, &cwd, resume.as_deref(), model.as_deref(), &mut cursor)
     }
 
     pub async fn settle_startup(&self, timeout: Duration) -> Result<TuiPaneState> {
@@ -286,6 +316,10 @@ impl TuiSessionHandle {
             }
         }
         drop(interaction);
+        let usage_primed = self.usage_cursor.lock().await.primed;
+        if !usage_primed {
+            self.prime_usage_cursor().await;
+        }
         let execution_start = Instant::now();
 
         if !wait {
@@ -309,6 +343,7 @@ impl TuiSessionHandle {
                 attach_command: self.backend.attach_command(&self.config.session_id),
                 unchanged_for_secs: 0,
                 stall_hint: None,
+                usage: Vec::new(),
             });
         }
 
@@ -407,6 +442,7 @@ impl TuiSessionHandle {
             attach_command: self.backend.attach_command(&self.config.session_id),
             unchanged_for_secs: 0,
             stall_hint: None,
+            usage: self.take_usage().await,
         })
     }
 
@@ -443,7 +479,10 @@ impl TuiSessionHandle {
                 TuiPaneState::WaitingApproval { prompt_snippet } => {
                     detector.mark_activity();
                     if !self.config.auto_approve {
-                        return Err(anyhow!("Session '{}' is waiting for approval: {prompt_snippet}. Inspect with tui_agent_read or confirm with tui_agent_keys before sending a prompt", self.config.session_id));
+                        return Err(anyhow!(
+                            "Session '{}' is waiting for approval: {prompt_snippet}. Inspect with tui_agent_read or confirm with tui_agent_keys before sending a prompt",
+                            self.config.session_id
+                        ));
                     }
                     let clean = strip_ansi_codes(&screen);
                     if approved_screen.as_ref() != Some(&clean) {
@@ -457,13 +496,13 @@ impl TuiSessionHandle {
                     return Err(anyhow!(
                         "Session '{}' hit quota limit: {message}",
                         self.config.session_id
-                    ))
+                    ));
                 }
                 TuiPaneState::Exited { .. } => {
                     return Err(anyhow!(
                         "Session '{}' is not running",
                         self.config.session_id
-                    ))
+                    ));
                 }
                 TuiPaneState::Initializing => {
                     detector.mark_activity();
@@ -611,6 +650,7 @@ impl TuiSessionHandle {
             unchanged_for_secs: 0,
             stall_hint: None,
             attach_command: self.backend.attach_command(&self.config.session_id),
+            usage: Vec::new(),
         })
     }
 
@@ -720,6 +760,7 @@ impl TuiSessionHandle {
             changed_at,
         });
         turn.extraction_source = "read_wait".to_string();
+        turn.usage = self.take_usage().await;
         Ok(turn)
     }
 
@@ -922,6 +963,7 @@ impl TuiSessionManager {
             prompt_operation: Mutex::new(()),
             last_submission: Mutex::new(None),
             last_tool_read: Mutex::new(None),
+            usage_cursor: Mutex::new(TuiUsageCursor::default()),
         });
 
         self.sessions
@@ -939,6 +981,7 @@ impl TuiSessionManager {
                 )
             })?;
 
+        handle.prime_usage_cursor().await;
         Ok(handle)
     }
 

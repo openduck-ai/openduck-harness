@@ -1548,7 +1548,11 @@ impl<P: AgentPolicy, S: SandboxDriver> AgentHarness<P, S> {
         } else if let Some((idx, ref id, ref reason)) = overall_failure_info {
             Some(format!(
                 "## ❌ Task Incomplete / Failed ({:?})\n\n**Failure Reason**: Subtask {} (`{}`) failed: {}\n\n---\n\n{}",
-                overall_status, idx, id, reason, final_answers.join("\n\n")
+                overall_status,
+                idx,
+                id,
+                reason,
+                final_answers.join("\n\n")
             ))
         } else {
             Some(final_answers.join("\n\n"))

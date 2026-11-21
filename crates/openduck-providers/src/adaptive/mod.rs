@@ -171,6 +171,8 @@ impl AdaptiveProvider {
             last_is_probe: guard.policy.last_is_probe(),
             last_switch_reason: guard.policy.last_switch_reason().to_string(),
             config_version: guard.config_version,
+            regular_model: Some(self.regular.model_config.model_name.clone()),
+            economy_model: Some(self.economy.model_config.model_name.clone()),
         }
     }
 

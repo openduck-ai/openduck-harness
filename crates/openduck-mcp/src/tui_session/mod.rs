@@ -21,6 +21,7 @@ pub mod catalog;
 pub mod profiles;
 pub mod screen;
 pub mod session;
+pub mod usage;
 
 use indoc::formatdoc;
 use rmcp::{

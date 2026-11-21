@@ -50,6 +50,7 @@ async fn mock_session(
         prompt_operation: Mutex::new(()),
         last_submission: Mutex::new(None),
         last_tool_read: Mutex::new(None),
+        usage_cursor: Mutex::new(openduck_mcp::tui_session::usage::TuiUsageCursor::default()),
     }
 }
 

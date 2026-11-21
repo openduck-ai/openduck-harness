@@ -26,6 +26,9 @@ pub struct ProviderCallRecord {
     pub network_timing: Option<NetworkTiming>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adaptive_tier: Option<String>,
+    /// Regular-tier model skipped when this call was routed to economy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -289,6 +292,7 @@ impl TaskProviderStats {
                     is_secondary: None,
                     network_timing: None,
                     adaptive_tier: None,
+                    baseline_model: None,
                 };
                 stats.record_call(&call);
             }
@@ -333,6 +337,7 @@ mod tests {
                 total_ms: 1200,
             }),
             adaptive_tier: None,
+            baseline_model: None,
         };
 
         let call2 = ProviderCallRecord {
@@ -358,6 +363,7 @@ mod tests {
                 total_ms: 800,
             }),
             adaptive_tier: None,
+            baseline_model: None,
         };
 
         let call3 = ProviderCallRecord {
@@ -377,6 +383,7 @@ mod tests {
             is_secondary: Some(true),
             network_timing: None,
             adaptive_tier: None,
+            baseline_model: None,
         };
 
         stats.record_call(&call1);
@@ -435,6 +442,7 @@ mod tests {
             is_secondary: None,
             network_timing: None,
             adaptive_tier: Some("regular".to_string()),
+            baseline_model: None,
         };
 
         let economy_call = ProviderCallRecord {
@@ -454,6 +462,7 @@ mod tests {
             is_secondary: None,
             network_timing: None,
             adaptive_tier: Some("economy".to_string()),
+            baseline_model: None,
         };
 
         stats.record_call(&regular_call);

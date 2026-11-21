@@ -167,6 +167,10 @@ pub struct TuiTurnResult {
     pub unchanged_for_secs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stall_hint: Option<String>,
+    /// Tokens the agent CLI reported for this turn. Empty when the session log
+    /// had no new usage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<crate::tui_session::usage::TuiTokenUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
