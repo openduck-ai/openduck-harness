@@ -32,6 +32,7 @@ export const settingsNavGroups: SettingsNavGroup[] = [
     items: [
       { id: 'settings-providers', labelKey: 'settings.nav.providers' },
       { id: 'settings-adaptive', labelKey: 'settings.nav.adaptive' },
+      { id: 'settings-quota-router', labelKey: 'settings.nav.quotaRouter' },
       { id: 'settings-proxies', labelKey: 'settings.nav.proxies' },
       { id: 'settings-tool-mode', labelKey: 'settings.nav.toolMode' },
       { id: 'settings-harness', labelKey: 'settings.nav.harness' },

@@ -2,7 +2,13 @@ import { ConfigValidationError, type ConfigMessageDescriptor } from '../configEd
 import type { translate } from '../i18n/index.ts'
 import { useTranslation } from 'react-i18next'
 import { useEffect, useRef, useState } from 'react'
-import type { AppConfigDocument, ProxyItem, TuiAgentProxyDocument, createApi } from '@aaif/goose-hub-core'
+import type {
+  AppConfigDocument,
+  ProxyItem,
+  QuotaRouterStatus,
+  TuiAgentProxyDocument,
+  createApi,
+} from '@aaif/goose-hub-core'
 import { Check, Edit2, Trash2, X } from 'lucide-react'
 import {
   CUSTOM_MODEL_OPTION,
@@ -59,6 +65,16 @@ import {
   type AdaptiveRoutingDraft,
   type AdaptiveRoutingMode,
 } from '../adaptiveConfig'
+import {
+  QUOTA_ROUTER_CONFIG_KEYS,
+  quotaRouterDraftFromDocument,
+  quotaRouterEntriesToUpsert,
+  quotaRouterModelOptions,
+  quotaRouterProviderOptions,
+  selectQuotaRouterProvider,
+  validateQuotaRouterDraft,
+  type QuotaRouterDraft,
+} from '../quotaRouterConfig'
 import { validateProxyUrlMessage } from '../providerConfig'
 
 type ConfigApi = Pick<
@@ -76,7 +92,8 @@ type ConfigApi = Pick<
   | 'updateProxiesConfig'
   | 'getTuiAgentProxies'
   | 'updateTuiAgentProxies'
->
+> &
+  Partial<Pick<ReturnType<typeof createApi>, 'getQuotaRouterStatus' | 'refreshQuotaRouterStatus'>>
 
 type TuiProxyMode = 'inherit' | 'direct' | 'url'
 
@@ -529,6 +546,9 @@ export function OpenDuckConfigPanel({ api, isConnected }: OpenDuckConfigPanelPro
   const [doc, setDoc] = useState<AppConfigDocument | null>(null)
   const [drafts, setDrafts] = useState<ConfigDrafts | null>(null)
   const [adaptiveDraft, setAdaptiveDraft] = useState<AdaptiveRoutingDraft | null>(null)
+  const [quotaRouterDraft, setQuotaRouterDraft] = useState<QuotaRouterDraft | null>(null)
+  const [quotaRouterStatus, setQuotaRouterStatus] = useState<QuotaRouterStatus | null>(null)
+  const [quotaRouterRefreshing, setQuotaRouterRefreshing] = useState(false)
   const [providersDraft, setProvidersDraft] = useState<ProviderConfigDraft | null>(null)
   const [proxiesDraft, setProxiesDraft] = useState<ProxyItem[]>([])
   const [tuiProxyDraft, setTuiProxyDraft] = useState<TuiProxyDraftRow[]>(() =>
@@ -562,6 +582,7 @@ export function OpenDuckConfigPanel({ api, isConnected }: OpenDuckConfigPanelPro
     setDoc(next)
     setDrafts(draftsFromDocument(next))
     setAdaptiveDraft(adaptiveDraftFromDocument(next))
+    setQuotaRouterDraft(quotaRouterDraftFromDocument(next))
   }
 
   useEffect(() => {
@@ -569,6 +590,8 @@ export function OpenDuckConfigPanel({ api, isConnected }: OpenDuckConfigPanelPro
       setDoc(null)
       setDrafts(null)
       setAdaptiveDraft(null)
+      setQuotaRouterDraft(null)
+      setQuotaRouterStatus(null)
       setProvidersDraft(null)
       setProxiesDraft([])
       setTuiProxyDraft(draftsFromTuiProxies(null))
@@ -583,10 +606,12 @@ export function OpenDuckConfigPanel({ api, isConnected }: OpenDuckConfigPanelPro
       api.getProvidersConfig(),
       api.getProxiesConfig ? api.getProxiesConfig() : Promise.resolve(null),
       api.getTuiAgentProxies().catch(() => null),
+      api.getQuotaRouterStatus ? api.getQuotaRouterStatus().catch(() => null) : Promise.resolve(null),
     ])
-      .then(([nextConfig, nextProviders, nextProxies, nextTuiProxies]) => {
+      .then(([nextConfig, nextProviders, nextProxies, nextTuiProxies, nextQuotaRouterStatus]) => {
         if (cancelled) return
         applyDocument(nextConfig)
+        setQuotaRouterStatus(nextQuotaRouterStatus)
         setProvidersDraft(draftFromResponse(nextProviders))
         const loadedProxies =
           nextProxies && nextProxies.proxies ? nextProxies.proxies : (nextProviders.proxies ?? [])
@@ -597,1537 +622,2014 @@ export function OpenDuckConfigPanel({ api, isConnected }: OpenDuckConfigPanelPro
           setNewProviderSelect(nextProviders.availableProviders[0] ?? '')
         }
       })
-      .catch((cause) => {
-        if (cancelled) return
-        setError(messageFrom(cause, { key: 'config.panel.loadFailed' }))
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [api, isConnected])
+          .catch((cause) => {
+            if (cancelled) return
+            setError(messageFrom(cause, { key: 'config.panel.loadFailed' }))
+          })
+          .finally(() => {
+            if (!cancelled) setLoading(false)
+          })
+        return () => {
+          cancelled = true
+        }
+      }, [api, isConnected])
 
-  const saveProviders = async () => {
-    if (!providersDraft) return
-    setSaving('providers')
-    setError('')
-    setNotice('')
-    try {
-      const putBody = buildPutBody(providersDraft)
-      const saved = await api.updateProvidersConfig(putBody)
-      setProvidersDraft(draftFromResponse(saved))
-      if (saved.proxies) {
-        setProxiesDraft(saved.proxies)
-      }
-      if (saved.availableProviders.length > 0) {
-        setNewProviderSelect(saved.availableProviders[0] ?? '')
-      }
-      setNotice({ key: 'config.panel.providersSaved' })
-    } catch (cause) {
-      setError(messageFrom(cause, { key: 'config.panel.saveProvidersFailed' }))
-    } finally {
-      setSaving(null)
-    }
-  }
-
-  const refreshModels = async (providerId: string) => {
-    if (!providersDraft || providersDraft.selectionVersion !== 2) return
-    const started = nextRefreshGeneration(refreshGenerations.current, providerId)
-    refreshGenerations.current = started.generations
-    const guard = started.guard
-    setProvidersDraft((current) =>
-      current ? markProviderRefreshing(current, providerId, true) : current,
-    )
-    try {
-      const plan = await api.refreshProviderModels(providerId)
-      const latest = await api.getProvidersConfig()
-      if (!refreshGuardIsCurrent(refreshGenerations.current, guard)) return
-      setProvidersDraft((current) =>
-        current
-          ? applyProviderInventoryIfCurrent(current, refreshGenerations.current, guard, latest)
-          : current,
-      )
-      const skip = plan.skipped.find((item) => item.providerId === providerId)
-      if (!skip || !refreshGuardIsCurrent(refreshGenerations.current, guard)) return
-      setProvidersDraft((current) =>
-        current && refreshGuardIsCurrent(refreshGenerations.current, guard)
-          ? markProviderRefreshFailed(current, providerId, skip.reason)
-          : current,
-      )
-    } catch (cause) {
-      if (!refreshGuardIsCurrent(refreshGenerations.current, guard)) return
-      const message = messageFrom(cause, { key: 'config.panel.refreshFailed' })
-      setProvidersDraft((current) =>
-        current && refreshGuardIsCurrent(refreshGenerations.current, guard)
-          ? markProviderRefreshFailed(current, providerId, message)
-          : current,
-      )
-    }
-  }
-
-  const saveProxies = async () => {
-    setSaving('proxies')
-    setError('')
-    setNotice('')
-    try {
-      const saved = await api.updateProxiesConfig({ proxies: proxiesDraft })
-      setProxiesDraft(saved.proxies)
-      if (providersDraft) {
-        setProvidersDraft({ ...providersDraft, proxies: saved.proxies })
-      }
-      setNotice({ key: 'config.panel.proxiesSaved' })
-    } catch (cause) {
-      setError(messageFrom(cause, { key: 'config.panel.saveProxiesFailed' }))
-    } finally {
-      setSaving(null)
-    }
-  }
-
-  const handleAddProxy = () => {
-    setProxyFormError('')
-    const idErr = validateProxyId(newProxyId, proxiesDraft)
-    if (idErr) {
-      setProxyFormError(idErr)
-      return
-    }
-    const urlErr = validateProxyUrl(newProxyUrl)
-    if (urlErr) {
-      setProxyFormError(urlErr)
-      return
-    }
-    const newItem: ProxyItem = {
-      id: newProxyId.trim(),
-      url: newProxyUrl.trim(),
-      description: newProxyDesc.trim() || null,
-    }
-    const nextProxies = [...proxiesDraft, newItem]
-    setProxiesDraft(nextProxies)
-    if (providersDraft) {
-      setProvidersDraft({ ...providersDraft, proxies: nextProxies })
-    }
-    setNewProxyId('')
-    setNewProxyUrl('')
-    setNewProxyDesc('')
-  }
-
-  const handleDeleteProxy = (id: string) => {
-    const nextProxies = proxiesDraft.filter((p) => p.id !== id)
-    setProxiesDraft(nextProxies)
-    if (providersDraft) {
-      setProvidersDraft({ ...providersDraft, proxies: nextProxies })
-    }
-    if (editingProxyId === id) {
-      setEditingProxyId(null)
-    }
-  }
-
-  const handleStartEditProxy = (proxy: ProxyItem) => {
-    setEditingProxyId(proxy.id)
-    setEditProxyUrl(proxy.url)
-    setEditProxyDesc(proxy.description ?? '')
-    setProxyFormError('')
-  }
-
-  const handleSaveEditProxy = (id: string) => {
-    const urlErr = validateProxyUrl(editProxyUrl)
-    if (urlErr) {
-      setProxyFormError(urlErr)
-      return
-    }
-    const nextProxies = proxiesDraft.map((p) =>
-      p.id === id
-        ? { ...p, url: editProxyUrl.trim(), description: editProxyDesc.trim() || null }
-        : p,
-    )
-    setProxiesDraft(nextProxies)
-    if (providersDraft) {
-      setProvidersDraft({ ...providersDraft, proxies: nextProxies })
-    }
-    setEditingProxyId(null)
-    setProxyFormError('')
-  }
-
-  const saveAdaptive = async () => {
-    if (!doc || !adaptiveDraft) return
-    setSaving('adaptive')
-    setError('')
-    setNotice('')
-    try {
-      validateAdaptiveDraft(adaptiveDraft)
-      const updates = adaptiveEntriesToUpsert(adaptiveDraft, doc)
-      let latest = doc
-      for (const item of updates) {
-        latest =
-          item.value === null
-            ? await api.removeAppConfig(item.key)
-            : await api.upsertAppConfig(item.key, item.value)
-      }
-      applyDocument(latest)
-      setNotice({ key: 'config.adaptive.saved' })
-    } catch (cause) {
-      setError(messageFrom(cause, { key: 'config.adaptive.saveFailed' }))
-    } finally {
-      setSaving(null)
-    }
-  }
-
-  const saveMode = async () => {
-    if (!doc || !drafts) return
-    setSaving('mode')
-    setError('')
-    setNotice('')
-    try {
-      let latest = doc
-      const mode = drafts.mode.trim()
-      if (!latest.mode.fromEnv && mode !== (latest.mode.value ?? '')) {
-        latest = mode
-          ? await api.upsertAppConfig('GOOSE_MODE', mode)
-          : await api.removeAppConfig('GOOSE_MODE')
-      }
-      applyDocument(latest)
-      setNotice({ key: 'config.panel.modeSaved' })
-    } catch (cause) {
-      setError(messageFrom(cause, { key: 'config.panel.saveModeFailed' }))
-    } finally {
-      setSaving(null)
-    }
-  }
-
-  const saveHarness = async () => {
-    if (!doc || !drafts) return
-    setSaving('harness')
-    setError('')
-    setNotice('')
-    try {
-      if (harnessDraftUnchanged(doc, drafts.harness)) {
-        setNotice({ key: 'config.panel.harnessUnchanged' })
-        return
-      }
-      const saved = await api.updateHarnessConfig(harnessUpdateForSave(doc, drafts.harness))
-      applyDocument(saved)
-      setNotice({ key: 'config.panel.harnessSaved' })
-    } catch (cause) {
-      setError(messageFrom(cause, { key: 'config.panel.saveHarnessFailed' }))
-    } finally {
-      setSaving(null)
-    }
-  }
-
-  const saveTuiProxies = async () => {
-    setSaving('tui-proxies')
-    setError('')
-    setNotice('')
-    for (const row of tuiProxyDraft) {
-      if (row.mode !== 'url') continue
-      const invalid = validateProxyUrlMessage(row.url)
-      if (invalid) {
-        setError(invalid)
+    const saveProviders = async () => {
+      if (!providersDraft) return
+      setSaving('providers')
+      setError('')
+      setNotice('')
+      try {
+        const putBody = buildPutBody(providersDraft)
+        const saved = await api.updateProvidersConfig(putBody)
+        setProvidersDraft(draftFromResponse(saved))
+        if (saved.proxies) {
+          setProxiesDraft(saved.proxies)
+        }
+        if (saved.availableProviders.length > 0) {
+          setNewProviderSelect(saved.availableProviders[0] ?? '')
+        }
+        setNotice({ key: 'config.panel.providersSaved' })
+      } catch (cause) {
+        setError(messageFrom(cause, { key: 'config.panel.saveProvidersFailed' }))
+      } finally {
         setSaving(null)
-        return
       }
     }
-    try {
-      const saved = await api.updateTuiAgentProxies({
-        agents: tuiProxyDraft.map((row) => ({
-          agent: row.agent,
-          httpsProxy: row.mode === 'direct' ? 'direct' : row.mode === 'url' ? row.url.trim() : null,
-        })),
+
+    const refreshModels = async (providerId: string) => {
+      if (!providersDraft || providersDraft.selectionVersion !== 2) return
+      const started = nextRefreshGeneration(refreshGenerations.current, providerId)
+      refreshGenerations.current = started.generations
+      const guard = started.guard
+      setProvidersDraft((current) =>
+        current ? markProviderRefreshing(current, providerId, true) : current,
+      )
+      try {
+        const plan = await api.refreshProviderModels(providerId)
+        const latest = await api.getProvidersConfig()
+        if (!refreshGuardIsCurrent(refreshGenerations.current, guard)) return
+        setProvidersDraft((current) =>
+          current
+            ? applyProviderInventoryIfCurrent(current, refreshGenerations.current, guard, latest)
+            : current,
+        )
+        const skip = plan.skipped.find((item) => item.providerId === providerId)
+        if (!skip || !refreshGuardIsCurrent(refreshGenerations.current, guard)) return
+        setProvidersDraft((current) =>
+          current && refreshGuardIsCurrent(refreshGenerations.current, guard)
+            ? markProviderRefreshFailed(current, providerId, skip.reason)
+            : current,
+        )
+      } catch (cause) {
+        if (!refreshGuardIsCurrent(refreshGenerations.current, guard)) return
+        const message = messageFrom(cause, { key: 'config.panel.refreshFailed' })
+        setProvidersDraft((current) =>
+          current && refreshGuardIsCurrent(refreshGenerations.current, guard)
+            ? markProviderRefreshFailed(current, providerId, message)
+            : current,
+        )
+      }
+    }
+
+    const saveProxies = async () => {
+      setSaving('proxies')
+      setError('')
+      setNotice('')
+      try {
+        const saved = await api.updateProxiesConfig({ proxies: proxiesDraft })
+        setProxiesDraft(saved.proxies)
+        if (providersDraft) {
+          setProvidersDraft({ ...providersDraft, proxies: saved.proxies })
+        }
+        setNotice({ key: 'config.panel.proxiesSaved' })
+      } catch (cause) {
+        setError(messageFrom(cause, { key: 'config.panel.saveProxiesFailed' }))
+      } finally {
+        setSaving(null)
+      }
+    }
+
+    const handleAddProxy = () => {
+      setProxyFormError('')
+      const idErr = validateProxyId(newProxyId, proxiesDraft)
+      if (idErr) {
+        setProxyFormError(idErr)
+        return
+      }
+      const urlErr = validateProxyUrl(newProxyUrl)
+      if (urlErr) {
+        setProxyFormError(urlErr)
+        return
+      }
+      const newItem: ProxyItem = {
+        id: newProxyId.trim(),
+        url: newProxyUrl.trim(),
+        description: newProxyDesc.trim() || null,
+      }
+      const nextProxies = [...proxiesDraft, newItem]
+      setProxiesDraft(nextProxies)
+      if (providersDraft) {
+        setProvidersDraft({ ...providersDraft, proxies: nextProxies })
+      }
+      setNewProxyId('')
+      setNewProxyUrl('')
+      setNewProxyDesc('')
+    }
+
+    const handleDeleteProxy = (id: string) => {
+      const nextProxies = proxiesDraft.filter((p) => p.id !== id)
+      setProxiesDraft(nextProxies)
+      if (providersDraft) {
+        setProvidersDraft({ ...providersDraft, proxies: nextProxies })
+      }
+      if (editingProxyId === id) {
+        setEditingProxyId(null)
+      }
+    }
+
+    const handleStartEditProxy = (proxy: ProxyItem) => {
+      setEditingProxyId(proxy.id)
+      setEditProxyUrl(proxy.url)
+      setEditProxyDesc(proxy.description ?? '')
+      setProxyFormError('')
+    }
+
+    const handleSaveEditProxy = (id: string) => {
+      const urlErr = validateProxyUrl(editProxyUrl)
+      if (urlErr) {
+        setProxyFormError(urlErr)
+        return
+      }
+      const nextProxies = proxiesDraft.map((p) =>
+        p.id === id
+          ? { ...p, url: editProxyUrl.trim(), description: editProxyDesc.trim() || null }
+          : p,
+      )
+      setProxiesDraft(nextProxies)
+      if (providersDraft) {
+        setProvidersDraft({ ...providersDraft, proxies: nextProxies })
+      }
+      setEditingProxyId(null)
+      setProxyFormError('')
+    }
+
+    const saveAdaptive = async () => {
+      if (!doc || !adaptiveDraft) return
+      setSaving('adaptive')
+      setError('')
+      setNotice('')
+      try {
+        validateAdaptiveDraft(adaptiveDraft)
+        const updates = adaptiveEntriesToUpsert(adaptiveDraft, doc)
+        let latest = doc
+        for (const item of updates) {
+          latest =
+            item.value === null
+              ? await api.removeAppConfig(item.key)
+              : await api.upsertAppConfig(item.key, item.value)
+        }
+        applyDocument(latest)
+        setNotice({ key: 'config.adaptive.saved' })
+      } catch (cause) {
+        setError(messageFrom(cause, { key: 'config.adaptive.saveFailed' }))
+      } finally {
+        setSaving(null)
+      }
+    }
+
+    const refreshQuotaRouter = async () => {
+      if (!api.refreshQuotaRouterStatus) return
+      setQuotaRouterRefreshing(true)
+      try {
+        const nextStatus = await api.refreshQuotaRouterStatus()
+        setQuotaRouterStatus(nextStatus)
+      } catch (cause) {
+        setError(messageFrom(cause, { key: 'config.quotaRouter.saveFailed' }))
+      } finally {
+        setQuotaRouterRefreshing(false)
+      }
+    }
+
+    const saveQuotaRouter = async () => {
+      if (!doc || !quotaRouterDraft) return
+      setSaving('quota-router')
+      setError('')
+      setNotice('')
+      try {
+        validateQuotaRouterDraft(quotaRouterDraft)
+        const updates = quotaRouterEntriesToUpsert(quotaRouterDraft, doc)
+        let latest = doc
+        for (const item of updates) {
+          latest =
+            item.value === null
+              ? await api.removeAppConfig(item.key)
+              : await api.upsertAppConfig(item.key, item.value)
+        }
+        applyDocument(latest)
+        if (api.getQuotaRouterStatus) {
+          const nextStatus = await api.getQuotaRouterStatus().catch(() => null)
+          if (nextStatus) setQuotaRouterStatus(nextStatus)
+        }
+        setNotice({ key: 'config.quotaRouter.saved' })
+      } catch (cause) {
+        setError(messageFrom(cause, { key: 'config.quotaRouter.saveFailed' }))
+      } finally {
+        setSaving(null)
+      }
+    }
+
+    const saveMode = async () => {
+      if (!doc || !drafts) return
+      setSaving('mode')
+      setError('')
+      setNotice('')
+      try {
+        let latest = doc
+        const mode = drafts.mode.trim()
+        if (!latest.mode.fromEnv && mode !== (latest.mode.value ?? '')) {
+          latest = mode
+            ? await api.upsertAppConfig('GOOSE_MODE', mode)
+            : await api.removeAppConfig('GOOSE_MODE')
+        }
+        applyDocument(latest)
+        setNotice({ key: 'config.panel.modeSaved' })
+      } catch (cause) {
+        setError(messageFrom(cause, { key: 'config.panel.saveModeFailed' }))
+      } finally {
+        setSaving(null)
+      }
+    }
+
+    const saveHarness = async () => {
+      if (!doc || !drafts) return
+      setSaving('harness')
+      setError('')
+      setNotice('')
+      try {
+        if (harnessDraftUnchanged(doc, drafts.harness)) {
+          setNotice({ key: 'config.panel.harnessUnchanged' })
+          return
+        }
+        const saved = await api.updateHarnessConfig(harnessUpdateForSave(doc, drafts.harness))
+        applyDocument(saved)
+        setNotice({ key: 'config.panel.harnessSaved' })
+      } catch (cause) {
+        setError(messageFrom(cause, { key: 'config.panel.saveHarnessFailed' }))
+      } finally {
+        setSaving(null)
+      }
+    }
+
+    const saveTuiProxies = async () => {
+      setSaving('tui-proxies')
+      setError('')
+      setNotice('')
+      for (const row of tuiProxyDraft) {
+        if (row.mode !== 'url') continue
+        const invalid = validateProxyUrlMessage(row.url)
+        if (invalid) {
+          setError(invalid)
+          setSaving(null)
+          return
+        }
+      }
+      try {
+        const saved = await api.updateTuiAgentProxies({
+          agents: tuiProxyDraft.map((row) => ({
+            agent: row.agent,
+            httpsProxy: row.mode === 'direct' ? 'direct' : row.mode === 'url' ? row.url.trim() : null,
+          })),
+        })
+        setTuiProxyUnavailable(false)
+        setTuiProxyDraft(draftsFromTuiProxies(saved))
+        setNotice({ key: 'config.panel.tuiAgentProxiesSaved' })
+      } catch (cause) {
+        setError(messageFrom(cause, { key: 'config.panel.saveTuiAgentProxiesFailed' }))
+      } finally {
+        setSaving(null)
+      }
+    }
+
+    const saveJudge = async () => {
+      if (!drafts) return
+      setSaving('judge')
+      setError('')
+      setNotice('')
+      try {
+        const saved = await api.updateJudgeConfig(judgeUpdateFromDraft(drafts.judge))
+        applyDocument(saved)
+        setNotice({ key: 'config.panel.judgeSaved' })
+      } catch (cause) {
+        setError(messageFrom(cause, { key: 'config.panel.saveJudgeFailed' }))
+      } finally {
+        setSaving(null)
+      }
+    }
+
+    const removeJudge = async () => {
+      setSaving('judge-remove')
+      setError('')
+      setNotice('')
+      try {
+        const saved = await api.removeJudgeConfig()
+        applyDocument(saved)
+        setNotice({ key: 'config.panel.judgeRemoved' })
+      } catch (cause) {
+        setError(messageFrom(cause, { key: 'config.panel.removeJudgeFailed' }))
+      } finally {
+        setSaving(null)
+      }
+    }
+
+    const saveEntry = async (key: string) => {
+      if (!doc || !drafts) return
+      const entry = doc.entries.find((item) => item.key === key)
+      if (!entry) return
+      setSaving(key)
+      setError('')
+      setNotice('')
+      try {
+        const value = parseScalarInput(drafts.entries[key] ?? '', entry.value)
+        const saved = await api.upsertAppConfig(key, value)
+        applyDocument(saved)
+        setNotice({ key: 'config.panel.settingSaved', values: () => ({ label: configLabel(key) }) })
+      } catch (cause) {
+        setError(
+          messageFrom(cause, { key: 'config.panel.saveSettingFailed', values: () => ({ key }) }),
+        )
+      } finally {
+        setSaving(null)
+      }
+    }
+
+    const removeEntry = async (key: string) => {
+      setSaving(`remove:${key}`)
+      setError('')
+      setNotice('')
+      try {
+        const saved = await api.removeAppConfig(key)
+        applyDocument(saved)
+        setNotice({ key: 'config.panel.settingRemoved', values: () => ({ label: configLabel(key) }) })
+      } catch (cause) {
+        setError(
+          messageFrom(cause, { key: 'config.panel.removeSettingFailed', values: () => ({ key }) }),
+        )
+      } finally {
+        setSaving(null)
+      }
+    }
+
+    const addEntry = async () => {
+      setError('')
+      setNotice('')
+      try {
+        const key = validateNewConfigKey(newKey)
+        setSaving('add')
+        const saved = await api.upsertAppConfig(key, newValue)
+        applyDocument(saved)
+        setNewKey('')
+        setNewValue('')
+        setNotice({ key: 'config.panel.settingAdded', values: () => ({ label: configLabel(key) }) })
+      } catch (cause) {
+        setError(messageFrom(cause, { key: 'config.panel.addSettingFailed' }))
+      } finally {
+        setSaving(null)
+      }
+    }
+
+    const addJudgePoint = () => {
+      if (!drafts) return
+      const id = newPointId.trim()
+      if (!id) {
+        setError({ key: 'config.panel.enterPointId' })
+        return
+      }
+      if (drafts.judge.points.some((point) => point.id === id)) {
+        setError({ key: 'config.panel.pointAlreadyListed', values: () => ({ id }) })
+        return
+      }
+      setError('')
+      setDrafts({
+        ...drafts,
+        judge: { ...drafts.judge, points: [...drafts.judge.points, { id, mode: 'off' }] },
       })
-      setTuiProxyUnavailable(false)
-      setTuiProxyDraft(draftsFromTuiProxies(saved))
-      setNotice({ key: 'config.panel.tuiAgentProxiesSaved' })
-    } catch (cause) {
-      setError(messageFrom(cause, { key: 'config.panel.saveTuiAgentProxiesFailed' }))
-    } finally {
-      setSaving(null)
+      setNewPointId('')
     }
-  }
 
-  const saveJudge = async () => {
-    if (!drafts) return
-    setSaving('judge')
-    setError('')
-    setNotice('')
-    try {
-      const saved = await api.updateJudgeConfig(judgeUpdateFromDraft(drafts.judge))
-      applyDocument(saved)
-      setNotice({ key: 'config.panel.judgeSaved' })
-    } catch (cause) {
-      setError(messageFrom(cause, { key: 'config.panel.saveJudgeFailed' }))
-    } finally {
-      setSaving(null)
-    }
-  }
-
-  const removeJudge = async () => {
-    setSaving('judge-remove')
-    setError('')
-    setNotice('')
-    try {
-      const saved = await api.removeJudgeConfig()
-      applyDocument(saved)
-      setNotice({ key: 'config.panel.judgeRemoved' })
-    } catch (cause) {
-      setError(messageFrom(cause, { key: 'config.panel.removeJudgeFailed' }))
-    } finally {
-      setSaving(null)
-    }
-  }
-
-  const saveEntry = async (key: string) => {
-    if (!doc || !drafts) return
-    const entry = doc.entries.find((item) => item.key === key)
-    if (!entry) return
-    setSaving(key)
-    setError('')
-    setNotice('')
-    try {
-      const value = parseScalarInput(drafts.entries[key] ?? '', entry.value)
-      const saved = await api.upsertAppConfig(key, value)
-      applyDocument(saved)
-      setNotice({ key: 'config.panel.settingSaved', values: () => ({ label: configLabel(key) }) })
-    } catch (cause) {
-      setError(
-        messageFrom(cause, { key: 'config.panel.saveSettingFailed', values: () => ({ key }) }),
+    if (!isConnected) {
+      return (
+        <div
+          id="settings-openduck"
+          data-settings-section="settings-openduck"
+          className="panel openduck-config-panel"
+        >
+          <h3>{t('config.panel.title')}</h3>
+          <p className="muted">{t('config.panel.connectHint')}</p>
+        </div>
       )
-    } finally {
-      setSaving(null)
     }
-  }
 
-  const removeEntry = async (key: string) => {
-    setSaving(`remove:${key}`)
-    setError('')
-    setNotice('')
-    try {
-      const saved = await api.removeAppConfig(key)
-      applyDocument(saved)
-      setNotice({ key: 'config.panel.settingRemoved', values: () => ({ label: configLabel(key) }) })
-    } catch (cause) {
-      setError(
-        messageFrom(cause, { key: 'config.panel.removeSettingFailed', values: () => ({ key }) }),
-      )
-    } finally {
-      setSaving(null)
-    }
-  }
-
-  const addEntry = async () => {
-    setError('')
-    setNotice('')
-    try {
-      const key = validateNewConfigKey(newKey)
-      setSaving('add')
-      const saved = await api.upsertAppConfig(key, newValue)
-      applyDocument(saved)
-      setNewKey('')
-      setNewValue('')
-      setNotice({ key: 'config.panel.settingAdded', values: () => ({ label: configLabel(key) }) })
-    } catch (cause) {
-      setError(messageFrom(cause, { key: 'config.panel.addSettingFailed' }))
-    } finally {
-      setSaving(null)
-    }
-  }
-
-  const addJudgePoint = () => {
-    if (!drafts) return
-    const id = newPointId.trim()
-    if (!id) {
-      setError({ key: 'config.panel.enterPointId' })
-      return
-    }
-    if (drafts.judge.points.some((point) => point.id === id)) {
-      setError({ key: 'config.panel.pointAlreadyListed', values: () => ({ id }) })
-      return
-    }
-    setError('')
-    setDrafts({
-      ...drafts,
-      judge: { ...drafts.judge, points: [...drafts.judge.points, { id, mode: 'off' }] },
-    })
-    setNewPointId('')
-  }
-
-  if (!isConnected) {
     return (
-      <div
-        id="settings-openduck"
-        data-settings-section="settings-openduck"
-        className="panel openduck-config-panel"
-      >
+      <div id="settings-openduck" className="panel openduck-config-panel">
         <h3>{t('config.panel.title')}</h3>
-        <p className="muted">{t('config.panel.connectHint')}</p>
-      </div>
-    )
-  }
-
-  return (
-    <div id="settings-openduck" className="panel openduck-config-panel">
-      <h3>{t('config.panel.title')}</h3>
-      <p className="muted">{t('config.panel.description')}</p>
-      {error && <div className="error config-banner">{renderMessage(error)}</div>}
-      {notice && <div className="toast-inline config-banner">{renderMessage(notice)}</div>}
-      {loading && !drafts ? (
-        <p className="muted">{t('config.panel.loading')}</p>
-      ) : drafts && doc && providersDraft ? (
-        <>
-          <section
-            id="settings-providers"
-            data-settings-section="settings-providers"
-            className="config-section"
-          >
-            <h4>{t('config.panel.providers')}</h4>
-            <p className="form-hint">{t('config.panel.providersHint')}</p>
-            {providersDraft.selectionVersion !== 2 && (
-              <p className="form-hint">{getLegacyProviderServerNotice()}</p>
-            )}
-
-            <div className="config-form-grid" style={{ marginBottom: '1rem' }}>
-              <label>
-                {t('config.panel.majorProvider')}
-                {providersDraft.majorFromEnv && (
-                  <span className="config-env-note">
-                    {envLockDescription(
-                      providersDraft.majorFileValue,
-                      providersDraft.majorProvider,
-                    )}
-                  </span>
-                )}
-                <select
-                  value={providersDraft.majorProvider ?? ''}
-                  disabled={providersDraft.majorFromEnv || saving === 'providers'}
-                  onChange={(event) => {
-                    const value = event.target.value || null
-                    setModelQuery((current) => ({ ...current, major: '' }))
-                    setProvidersDraft((current) =>
-                      current ? selectRoleProvider(current, 'major', value) : current,
-                    )
-                  }}
-                >
-                  <option value="">{t('config.panel.unsetClear')}</option>
-                  {roleProviderOptions(providersDraft, 'major').map((option) => (
-                    <option key={option.name} value={option.name}>
-                      {option.eligible
-                        ? option.name
-                        : t('config.panel.unavailableProvider', { name: option.name })}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              {providersDraft.selectionVersion === 2 && (
-                <label>
-                  {t('config.panel.majorModel')}
-                  <RoleModelEditor
-                    draft={providersDraft}
-                    role="major"
-                    saving={saving === 'providers'}
-                    query={modelQuery.major}
-                    onQuery={(value) => setModelQuery((current) => ({ ...current, major: value }))}
-                    onModel={(model) =>
-                      setProvidersDraft((current) =>
-                        current ? selectRoleModel(current, 'major', model) : current,
-                      )
-                    }
-                  />
-                </label>
-              )}
-
-              <label>
-                {t('config.panel.secondaryProvider')}
-                {providersDraft.secondaryFromEnv && (
-                  <span className="config-env-note">
-                    {envLockDescription(
-                      providersDraft.secondaryFileValue,
-                      providersDraft.secondaryProvider,
-                    )}
-                  </span>
-                )}
-                <select
-                  value={providersDraft.secondaryProvider ?? ''}
-                  disabled={providersDraft.secondaryFromEnv || saving === 'providers'}
-                  onChange={(event) => {
-                    const value = event.target.value || null
-                    setModelQuery((current) => ({ ...current, secondary: '' }))
-                    setProvidersDraft((current) =>
-                      current ? selectRoleProvider(current, 'secondary', value) : current,
-                    )
-                  }}
-                >
-                  <option value="">{t('config.panel.none')}</option>
-                  {roleProviderOptions(providersDraft, 'secondary').map((option) => (
-                    <option key={option.name} value={option.name}>
-                      {option.eligible
-                        ? option.name
-                        : t('config.panel.unavailableProvider', { name: option.name })}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              {providersDraft.selectionVersion === 2 && (
-                <label>
-                  {t('config.panel.secondaryModel')}
-                  <RoleModelEditor
-                    draft={providersDraft}
-                    role="secondary"
-                    saving={saving === 'providers'}
-                    query={modelQuery.secondary}
-                    onQuery={(value) =>
-                      setModelQuery((current) => ({ ...current, secondary: value }))
-                    }
-                    onModel={(model) =>
-                      setProvidersDraft((current) =>
-                        current ? selectRoleModel(current, 'secondary', model) : current,
-                      )
-                    }
-                  />
-                </label>
-              )}
-            </div>
-            {identicalRoleTargetWarning(providersDraft) && (
-              <p className="form-hint" role="status">
-                {identicalRoleTargetWarning(providersDraft)}
-              </p>
-            )}
-
-            <ProviderSettingsTable
-              draft={providersDraft}
-              proxies={proxiesDraft}
-              saving={saving === 'providers'}
-              onDraft={setProvidersDraft}
-              onRefresh={(providerId) => {
-                void refreshModels(providerId)
-              }}
-            />
-
-            <div className="config-add-row" style={{ marginTop: '1rem' }}>
-              <select
-                value={newProviderSelect}
-                disabled={providersDraft.availableProviders.length === 0 || saving === 'providers'}
-                onChange={(e) => setNewProviderSelect(e.target.value)}
-              >
-                {providersDraft.availableProviders.length === 0 ? (
-                  <option value="">{t('config.panel.noMoreProviders')}</option>
-                ) : (
-                  providersDraft.availableProviders.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))
-                )}
-              </select>
-              <div></div>
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={
-                  providersDraft.availableProviders.length === 0 ||
-                  !newProviderSelect ||
-                  saving === 'providers'
-                }
-                onClick={() => {
-                  if (!newProviderSelect) return
-                  const next = addProvider(providersDraft, newProviderSelect)
-                  setProvidersDraft(next)
-                  setNewProviderSelect(next.availableProviders[0] ?? '')
-                }}
-              >
-                {t('config.panel.addProvider')}
-              </button>
-            </div>
-
-            <div className="settings-actions-row" style={{ marginTop: '1rem' }}>
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={saving === 'providers' || !providersDraft.dirty}
-                onClick={() => void saveProviders()}
-              >
-                {saving === 'providers'
-                  ? t('config.panel.saving')
-                  : t('config.panel.saveProviders')}
-              </button>
-            </div>
-          </section>
-
-          {adaptiveDraft && (
+        <p className="muted">{t('config.panel.description')}</p>
+        {error && <div className="error config-banner">{renderMessage(error)}</div>}
+        {notice && <div className="toast-inline config-banner">{renderMessage(notice)}</div>}
+        {loading && !drafts ? (
+          <p className="muted">{t('config.panel.loading')}</p>
+        ) : drafts && doc && providersDraft ? (
+          <>
             <section
-              id="settings-adaptive"
-              data-settings-section="settings-adaptive"
+              id="settings-providers"
+              data-settings-section="settings-providers"
               className="config-section"
             >
-              <h4>{t('config.adaptive.title')}</h4>
-              <p className="form-hint">{t('config.adaptive.hint')}</p>
+              <h4>{t('config.panel.providers')}</h4>
+              <p className="form-hint">{t('config.panel.providersHint')}</p>
+              {providersDraft.selectionVersion !== 2 && (
+                <p className="form-hint">{getLegacyProviderServerNotice()}</p>
+              )}
 
-              <div className="config-form-grid" style={{ marginTop: '0.75rem' }}>
-                <label className="config-field">
-                  <span>{t('config.adaptive.mode')}</span>
-                  <select
-                    value={adaptiveDraft.mode}
-                    disabled={
-                      saving === 'adaptive' ||
-                      adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.mode)
-                    }
-                    onChange={(e) =>
-                      setAdaptiveDraft({
-                        ...adaptiveDraft,
-                        mode: e.target.value as AdaptiveRoutingMode,
-                      })
-                    }
-                  >
-                    <option value="auto">{t('config.adaptive.modeAuto')}</option>
-                    <option value="regular">{t('config.adaptive.modeRegular')}</option>
-                    <option value="economy">{t('config.adaptive.modeEconomy')}</option>
-                  </select>
-                </label>
-
-                <label className="config-field">
-                  <span>{t('config.adaptive.regularModel')}</span>
-                  {(() => {
-                    const options = adaptiveCandidateModelOptions(providersDraft)
-                    const inList = options.some((opt) => opt.value === adaptiveDraft.regularModel)
-                    const disabled =
-                      saving === 'adaptive' ||
-                      adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.regularModel)
-                    return (
-                      <>
-                        {options.length > 0 && (
-                          <select
-                            value={inList ? adaptiveDraft.regularModel : '__custom__'}
-                            disabled={disabled}
-                            onChange={(e) => {
-                              const next = e.target.value
-                              setAdaptiveDraft({
-                                ...adaptiveDraft,
-                                regularModel: next === '__custom__' ? '' : next,
-                              })
-                            }}
-                          >
-                            {options.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                            <option value="__custom__">{t('config.adaptive.customModel')}</option>
-                          </select>
-                        )}
-                        {(options.length === 0 || !inList) && (
-                          <input
-                            type="text"
-                            placeholder="ark/deepseek-v4.1-flash"
-                            value={adaptiveDraft.regularModel}
-                            disabled={disabled}
-                            onChange={(e) =>
-                              setAdaptiveDraft({ ...adaptiveDraft, regularModel: e.target.value })
-                            }
-                          />
-                        )}
-                      </>
-                    )
-                  })()}
-                </label>
-
-                <label className="config-field">
-                  <span>{t('config.adaptive.economyModel')}</span>
-                  {(() => {
-                    const options = adaptiveCandidateModelOptions(providersDraft)
-                    const inList = options.some((opt) => opt.value === adaptiveDraft.economyModel)
-                    const disabled =
-                      saving === 'adaptive' ||
-                      adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.economyModel)
-                    return (
-                      <>
-                        {options.length > 0 && (
-                          <select
-                            value={inList ? adaptiveDraft.economyModel : '__custom__'}
-                            disabled={disabled}
-                            onChange={(e) => {
-                              const next = e.target.value
-                              setAdaptiveDraft({
-                                ...adaptiveDraft,
-                                economyModel: next === '__custom__' ? '' : next,
-                              })
-                            }}
-                          >
-                            {options.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                            <option value="__custom__">{t('config.adaptive.customModel')}</option>
-                          </select>
-                        )}
-                        {(options.length === 0 || !inList) && (
-                          <input
-                            type="text"
-                            placeholder="ark/deepseek-v4.1-flash-economy"
-                            value={adaptiveDraft.economyModel}
-                            disabled={disabled}
-                            onChange={(e) =>
-                              setAdaptiveDraft({ ...adaptiveDraft, economyModel: e.target.value })
-                            }
-                          />
-                        )}
-                      </>
-                    )
-                  })()}
-                </label>
-
-                <label className="config-field">
-                  <span>{t('config.adaptive.baseProvider')}</span>
-                  <select
-                    value={adaptiveDraft.baseProvider}
-                    disabled={
-                      saving === 'adaptive' ||
-                      adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.baseProvider)
-                    }
-                    onChange={(e) =>
-                      setAdaptiveDraft({ ...adaptiveDraft, baseProvider: e.target.value })
-                    }
-                  >
-                    <option value="">{t('config.adaptive.noBaseProvider')}</option>
-                    {adaptiveDraft.baseProvider &&
-                      !adaptiveBaseProviderOptions(providersDraft).includes(
-                        adaptiveDraft.baseProvider,
-                      ) && (
-                        <option value={adaptiveDraft.baseProvider}>
-                          {adaptiveDraft.baseProvider}
-                        </option>
+              <div className="config-form-grid" style={{ marginBottom: '1rem' }}>
+                <label>
+                  {t('config.panel.majorProvider')}
+                  {providersDraft.majorFromEnv && (
+                    <span className="config-env-note">
+                      {envLockDescription(
+                        providersDraft.majorFileValue,
+                        providersDraft.majorProvider,
                       )}
-                    {adaptiveBaseProviderOptions(providersDraft).map((provider) => (
-                      <option key={provider} value={provider}>
-                        {provider}
+                    </span>
+                  )}
+                  <select
+                    value={providersDraft.majorProvider ?? ''}
+                    disabled={providersDraft.majorFromEnv || saving === 'providers'}
+                    onChange={(event) => {
+                      const value = event.target.value || null
+                      setModelQuery((current) => ({ ...current, major: '' }))
+                      setProvidersDraft((current) =>
+                        current ? selectRoleProvider(current, 'major', value) : current,
+                      )
+                    }}
+                  >
+                    <option value="">{t('config.panel.unsetClear')}</option>
+                    {roleProviderOptions(providersDraft, 'major').map((option) => (
+                      <option key={option.name} value={option.name}>
+                        {option.eligible
+                          ? option.name
+                          : t('config.panel.unavailableProvider', { name: option.name })}
                       </option>
                     ))}
                   </select>
                 </label>
 
-                <label className="config-field">
-                  <span>{t('config.adaptive.timezone')}</span>
-                  <input
-                    type="text"
-                    placeholder="Asia/Shanghai"
-                    value={adaptiveDraft.timezone}
-                    disabled={
-                      saving === 'adaptive' ||
-                      adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.timezone)
-                    }
-                    onChange={(e) =>
-                      setAdaptiveDraft({ ...adaptiveDraft, timezone: e.target.value })
-                    }
-                  />
+                {providersDraft.selectionVersion === 2 && (
+                  <label>
+                    {t('config.panel.majorModel')}
+                    <RoleModelEditor
+                      draft={providersDraft}
+                      role="major"
+                      saving={saving === 'providers'}
+                      query={modelQuery.major}
+                      onQuery={(value) => setModelQuery((current) => ({ ...current, major: value }))}
+                      onModel={(model) =>
+                        setProvidersDraft((current) =>
+                          current ? selectRoleModel(current, 'major', model) : current,
+                        )
+                      }
+                    />
+                  </label>
+                )}
+
+                <label>
+                  {t('config.panel.secondaryProvider')}
+                  {providersDraft.secondaryFromEnv && (
+                    <span className="config-env-note">
+                      {envLockDescription(
+                        providersDraft.secondaryFileValue,
+                        providersDraft.secondaryProvider,
+                      )}
+                    </span>
+                  )}
+                  <select
+                    value={providersDraft.secondaryProvider ?? ''}
+                    disabled={providersDraft.secondaryFromEnv || saving === 'providers'}
+                    onChange={(event) => {
+                      const value = event.target.value || null
+                      setModelQuery((current) => ({ ...current, secondary: '' }))
+                      setProvidersDraft((current) =>
+                        current ? selectRoleProvider(current, 'secondary', value) : current,
+                      )
+                    }}
+                  >
+                    <option value="">{t('config.panel.none')}</option>
+                    {roleProviderOptions(providersDraft, 'secondary').map((option) => (
+                      <option key={option.name} value={option.name}>
+                        {option.eligible
+                          ? option.name
+                          : t('config.panel.unavailableProvider', { name: option.name })}
+                      </option>
+                    ))}
+                  </select>
                 </label>
 
-                <label className="config-field">
-                  <span>{t('config.adaptive.offPeak')}</span>
-                  <input
-                    type="text"
-                    placeholder="01:00-07:00"
-                    value={adaptiveDraft.offPeak}
-                    disabled={
-                      saving === 'adaptive' ||
-                      adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.offPeak)
-                    }
-                    onChange={(e) =>
-                      setAdaptiveDraft({ ...adaptiveDraft, offPeak: e.target.value })
-                    }
-                  />
-                </label>
+                {providersDraft.selectionVersion === 2 && (
+                  <label>
+                    {t('config.panel.secondaryModel')}
+                    <RoleModelEditor
+                      draft={providersDraft}
+                      role="secondary"
+                      saving={saving === 'providers'}
+                      query={modelQuery.secondary}
+                      onQuery={(value) =>
+                        setModelQuery((current) => ({ ...current, secondary: value }))
+                      }
+                      onModel={(model) =>
+                        setProvidersDraft((current) =>
+                          current ? selectRoleModel(current, 'secondary', model) : current,
+                        )
+                      }
+                    />
+                  </label>
+                )}
+              </div>
+              {identicalRoleTargetWarning(providersDraft) && (
+                <p className="form-hint" role="status">
+                  {identicalRoleTargetWarning(providersDraft)}
+                </p>
+              )}
 
-                <label className="config-field">
-                  <span>{t('config.adaptive.probeRatio')}</span>
-                  <input
-                    type="text"
-                    placeholder="0.10"
-                    value={adaptiveDraft.probeRatio}
-                    disabled={
-                      saving === 'adaptive' ||
-                      adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.probeRatio)
-                    }
-                    onChange={(e) =>
-                      setAdaptiveDraft({ ...adaptiveDraft, probeRatio: e.target.value })
-                    }
-                  />
-                </label>
+              <ProviderSettingsTable
+                draft={providersDraft}
+                proxies={proxiesDraft}
+                saving={saving === 'providers'}
+                onDraft={setProvidersDraft}
+                onRefresh={(providerId) => {
+                  void refreshModels(providerId)
+                }}
+              />
 
-                <label className="config-field">
-                  <span>{t('config.adaptive.cooldownSeconds')}</span>
-                  <input
-                    type="text"
-                    placeholder="300"
-                    value={adaptiveDraft.cooldownSeconds}
-                    disabled={
-                      saving === 'adaptive' ||
-                      adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.cooldownSeconds)
-                    }
-                    onChange={(e) =>
-                      setAdaptiveDraft({ ...adaptiveDraft, cooldownSeconds: e.target.value })
-                    }
-                  />
-                </label>
+              <div className="config-add-row" style={{ marginTop: '1rem' }}>
+                <select
+                  value={newProviderSelect}
+                  disabled={providersDraft.availableProviders.length === 0 || saving === 'providers'}
+                  onChange={(e) => setNewProviderSelect(e.target.value)}
+                >
+                  {providersDraft.availableProviders.length === 0 ? (
+                    <option value="">{t('config.panel.noMoreProviders')}</option>
+                  ) : (
+                    providersDraft.availableProviders.map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <div></div>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={
+                    providersDraft.availableProviders.length === 0 ||
+                    !newProviderSelect ||
+                    saving === 'providers'
+                  }
+                  onClick={() => {
+                    if (!newProviderSelect) return
+                    const next = addProvider(providersDraft, newProviderSelect)
+                    setProvidersDraft(next)
+                    setNewProviderSelect(next.availableProviders[0] ?? '')
+                  }}
+                >
+                  {t('config.panel.addProvider')}
+                </button>
               </div>
 
               <div className="settings-actions-row" style={{ marginTop: '1rem' }}>
                 <button
                   type="button"
                   className="btn-primary"
-                  disabled={saving === 'adaptive'}
-                  onClick={() => void saveAdaptive()}
+                  disabled={saving === 'providers' || !providersDraft.dirty}
+                  onClick={() => void saveProviders()}
                 >
-                  {saving === 'adaptive'
+                  {saving === 'providers'
                     ? t('config.panel.saving')
-                    : t('config.adaptive.save')}
+                    : t('config.panel.saveProviders')}
                 </button>
               </div>
             </section>
-          )}
 
-          <section
-            id="settings-proxies"
-            data-settings-section="settings-proxies"
-            className="config-section"
-          >
-            <h4>{t('config.panel.networkProxies')}</h4>
-            <p className="form-hint">{t('config.panel.proxiesHint')}</p>
-
-            <div
-              className="provider-table-wrapper"
-              style={{ overflowX: 'auto', marginTop: '0.75rem' }}
-            >
-              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-                <thead>
-                  <tr style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                    <th style={{ padding: '0.5rem' }}>{t('config.panel.proxyId')}</th>
-                    <th style={{ padding: '0.5rem' }}>{t('config.panel.proxyUrl')}</th>
-                    <th style={{ padding: '0.5rem' }}>{t('config.panel.descriptionLabel')}</th>
-                    <th style={{ padding: '0.5rem' }}>{t('config.panel.usedBy')}</th>
-                    <th style={{ padding: '0.5rem', width: '5.5rem' }}>
-                      {t('config.panel.actions')}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {proxiesDraft.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={5}
-                        style={{ padding: '1rem', textAlign: 'center' }}
-                        className="muted"
-                      >
-                        {t('config.panel.noProxies')}
-                      </td>
-                    </tr>
-                  ) : (
-                    proxiesDraft.map((p) => {
-                      const isEditing = editingProxyId === p.id
-                      const providersUsing = (providersDraft?.providers ?? [])
-                        .filter((row) => row.proxy.trim() === p.id || row.proxy.trim() === p.url)
-                        .map((row) => row.name)
-
-                      return (
-                        <tr key={p.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                          <td style={{ padding: '0.5rem', fontWeight: 600 }}>
-                            <span
-                              className="badge"
-                              style={{ fontSize: '0.75rem', fontFamily: 'monospace' }}
-                            >
-                              {p.id}
-                            </span>
-                          </td>
-                          <td style={{ padding: '0.5rem' }}>
-                            {isEditing ? (
-                              <input
-                                value={editProxyUrl}
-                                onChange={(e) => setEditProxyUrl(e.target.value)}
-                                placeholder={t('config.panel.proxyUrlExample')}
-                                style={{ width: '100%', minWidth: '12rem' }}
-                              />
-                            ) : (
-                              <span style={{ fontFamily: 'monospace', fontSize: '0.85rem' }}>
-                                {p.url}
-                              </span>
-                            )}
-                          </td>
-                          <td style={{ padding: '0.5rem' }}>
-                            {isEditing ? (
-                              <input
-                                value={editProxyDesc}
-                                onChange={(e) => setEditProxyDesc(e.target.value)}
-                                placeholder={t('config.panel.optionalDescription')}
-                                style={{ width: '100%', minWidth: '10rem' }}
-                              />
-                            ) : (
-                              <span className="muted" style={{ fontSize: '0.85rem' }}>
-                                {p.description || '—'}
-                              </span>
-                            )}
-                          </td>
-                          <td style={{ padding: '0.5rem' }}>
-                            {providersUsing.length > 0 ? (
-                              <div style={{ display: 'flex', gap: '0.25rem', flexWrap: 'wrap' }}>
-                                {providersUsing.map((pName) => (
-                                  <span
-                                    key={pName}
-                                    className="badge"
-                                    style={{ fontSize: '0.7rem' }}
-                                  >
-                                    {pName}
-                                  </span>
-                                ))}
-                              </div>
-                            ) : (
-                              <span className="muted" style={{ fontSize: '0.8rem' }}>
-                                {t('config.panel.noneLowercase')}
-                              </span>
-                            )}
-                          </td>
-                          <td style={{ padding: '0.5rem' }}>
-                            <div style={{ display: 'flex', gap: '0.35rem' }}>
-                              {isEditing ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="btn-icon"
-                                    title={t('config.panel.saveProxy')}
-                                    onClick={() => handleSaveEditProxy(p.id)}
-                                  >
-                                    <Check size={16} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn-icon"
-                                    title={t('config.panel.cancel')}
-                                    onClick={() => {
-                                      setEditingProxyId(null)
-                                      setProxyFormError('')
-                                    }}
-                                  >
-                                    <X size={16} />
-                                  </button>
-                                </>
-                              ) : (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="btn-icon"
-                                    title={t('config.panel.editProxy')}
-                                    disabled={saving === 'proxies'}
-                                    onClick={() => handleStartEditProxy(p)}
-                                  >
-                                    <Edit2 size={15} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn-icon"
-                                    title={t('config.panel.deleteProxy', { id: p.id })}
-                                    disabled={saving === 'proxies'}
-                                    onClick={() => handleDeleteProxy(p.id)}
-                                  >
-                                    <Trash2 size={16} />
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      )
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            <div
-              style={{
-                marginTop: '1rem',
-                padding: '0.85rem',
-                background: 'var(--color-bg-secondary, rgba(255,255,255,0.03))',
-                borderRadius: '6px',
-                border: '1px solid var(--border-subtle)',
-              }}
-            >
-              <div style={{ fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.5rem' }}>
-                {t('config.panel.addNewProxy')}
-              </div>
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr)) auto',
-                  gap: '0.6rem',
-                  alignItems: 'start',
-                }}
+            {adaptiveDraft && (
+              <section
+                id="settings-adaptive"
+                data-settings-section="settings-adaptive"
+                className="config-section"
               >
-                <div>
-                  <input
-                    value={newProxyId}
-                    placeholder={t('config.panel.proxyIdExample')}
-                    onChange={(e) => {
-                      setNewProxyId(e.target.value)
-                      setProxyFormError('')
-                    }}
-                    disabled={saving === 'proxies'}
-                    style={{ width: '100%' }}
-                  />
-                  <div className="form-hint" style={{ fontSize: '0.7rem' }}>
-                    {t('config.panel.identifier')}
-                  </div>
-                </div>
-                <div>
-                  <input
-                    value={newProxyUrl}
-                    placeholder={t('config.panel.proxyUrlPlaceholder')}
-                    onChange={(e) => {
-                      setNewProxyUrl(e.target.value)
-                      setProxyFormError('')
-                    }}
-                    disabled={saving === 'proxies'}
-                    style={{ width: '100%' }}
-                  />
-                  <div className="form-hint" style={{ fontSize: '0.7rem' }}>
-                    http://, https://, socks5://
-                  </div>
-                </div>
-                <div>
-                  <input
-                    value={newProxyDesc}
-                    placeholder={t('config.panel.descriptionOptional')}
-                    onChange={(e) => setNewProxyDesc(e.target.value)}
-                    disabled={saving === 'proxies'}
-                    style={{ width: '100%' }}
-                  />
-                  <div className="form-hint" style={{ fontSize: '0.7rem' }}>
-                    {t('config.panel.optionalLabel')}
-                  </div>
-                </div>
-                <div>
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={handleAddProxy}
-                    disabled={saving === 'proxies' || !newProxyId.trim() || !newProxyUrl.trim()}
-                    style={{ whiteSpace: 'nowrap', marginTop: '1px' }}
-                  >
-                    {t('config.panel.addProxy')}
-                  </button>
-                </div>
-              </div>
-              {proxyFormError && (
-                <div
-                  style={{
-                    color: 'var(--color-danger, #ef4444)',
-                    fontSize: '0.8rem',
-                    marginTop: '0.4rem',
-                  }}
-                >
-                  {renderMessage(proxyFormError)}
-                </div>
-              )}
-            </div>
+                <h4>{t('config.adaptive.title')}</h4>
+                <p className="form-hint">{t('config.adaptive.hint')}</p>
 
-            <div className="settings-actions-row" style={{ marginTop: '1rem' }}>
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={saving === 'proxies'}
-                onClick={() => void saveProxies()}
-              >
-                {saving === 'proxies' ? t('config.panel.saving') : t('config.panel.saveProxies')}
-              </button>
-            </div>
-          </section>
-
-          <section
-            id="settings-tool-mode"
-            data-settings-section="settings-tool-mode"
-            className="config-section"
-          >
-            <h4>{t('config.panel.toolMode')}</h4>
-            <div className="config-form-grid">
-              <label>
-                {t('config.panel.mode')}
-                {doc.mode.fromEnv && (
-                  <span className="config-env-note">{t('config.panel.fromEnvironment')}</span>
-                )}
-                <select
-                  value={drafts.mode}
-                  disabled={doc.mode.fromEnv || saving === 'mode'}
-                  onChange={(event) => setDrafts({ ...drafts, mode: event.target.value })}
-                >
-                  {getModeOptions().map((option) => (
-                    <option key={option.value || 'unset'} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                  {drafts.mode &&
-                    !getModeOptions().some((option) => option.value === drafts.mode) && (
-                      <option value={drafts.mode}>{drafts.mode}</option>
-                    )}
-                </select>
-              </label>
-            </div>
-            <div className="settings-actions-row">
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={saving === 'mode'}
-                onClick={() => void saveMode()}
-              >
-                {saving === 'mode' ? t('config.panel.saving') : t('config.panel.saveToolMode')}
-              </button>
-            </div>
-          </section>
-
-          <section
-            id="settings-harness"
-            data-settings-section="settings-harness"
-            className="config-section"
-          >
-            <h4>{t('config.panel.harness')}</h4>
-            <p className="form-hint">{t('config.panel.harnessHint')}</p>
-            <div className="config-form-grid">
-              <label>
-                {t('config.panel.maxTurns')}
-                {doc.harness.maxTurns.fromEnv && (
-                  <span className="config-env-note">{t('config.panel.fromEnvironment')}</span>
-                )}
-                <input
-                  inputMode="numeric"
-                  value={drafts.harness.maxTurns}
-                  disabled={doc.harness.maxTurns.fromEnv || saving === 'harness'}
-                  placeholder="25"
-                  onChange={(event) =>
-                    setDrafts({
-                      ...drafts,
-                      harness: { ...drafts.harness, maxTurns: event.target.value },
-                    })
-                  }
-                />
-                <span className="form-hint">{t('config.panel.maxTurnsHint')}</span>
-              </label>
-              <label>
-                {t('config.panel.stagnationThreshold')}
-                {doc.harness.stagnationThreshold.fromEnv && (
-                  <span className="config-env-note">{t('config.panel.fromEnvironment')}</span>
-                )}
-                <input
-                  inputMode="numeric"
-                  value={drafts.harness.stagnationThreshold}
-                  disabled={doc.harness.stagnationThreshold.fromEnv || saving === 'harness'}
-                  placeholder="6"
-                  onChange={(event) =>
-                    setDrafts({
-                      ...drafts,
-                      harness: { ...drafts.harness, stagnationThreshold: event.target.value },
-                    })
-                  }
-                />
-                <span className="form-hint">{t('config.panel.stagnationHint')}</span>
-              </label>
-              <label>
-                {t('config.panel.explorationBudget')}
-                {doc.harness.explorationBudget.fromEnv && (
-                  <span className="config-env-note">{t('config.panel.fromEnvironment')}</span>
-                )}
-                <input
-                  inputMode="numeric"
-                  value={drafts.harness.explorationBudget}
-                  disabled={doc.harness.explorationBudget.fromEnv || saving === 'harness'}
-                  placeholder={t('config.panel.optional')}
-                  onChange={(event) =>
-                    setDrafts({
-                      ...drafts,
-                      harness: { ...drafts.harness, explorationBudget: event.target.value },
-                    })
-                  }
-                />
-              </label>
-              <label>
-                {t('config.panel.reviewInterval')}
-                {doc.harness.periodicReviewInterval.fromEnv && (
-                  <span className="config-env-note">{t('config.panel.fromEnvironment')}</span>
-                )}
-                <input
-                  inputMode="numeric"
-                  value={drafts.harness.periodicReviewInterval}
-                  disabled={doc.harness.periodicReviewInterval.fromEnv || saving === 'harness'}
-                  placeholder={t('config.panel.optional')}
-                  onChange={(event) =>
-                    setDrafts({
-                      ...drafts,
-                      harness: { ...drafts.harness, periodicReviewInterval: event.target.value },
-                    })
-                  }
-                />
-              </label>
-              <label>
-                {t('config.panel.circuitBreaker')}
-                {doc.harness.circuitBreakerEnabled.fromEnv && (
-                  <span className="config-env-note">{t('config.panel.fromEnvironment')}</span>
-                )}
-                <select
-                  value={drafts.harness.circuitBreaker}
-                  disabled={doc.harness.circuitBreakerEnabled.fromEnv || saving === 'harness'}
-                  onChange={(event) =>
-                    setDrafts({
-                      ...drafts,
-                      harness: {
-                        ...drafts.harness,
-                        circuitBreaker: event.target
-                          .value as ConfigDrafts['harness']['circuitBreaker'],
-                      },
-                    })
-                  }
-                >
-                  <option value="default">{t('config.panel.defaultOn')}</option>
-                  <option value="on">{t('config.panel.on')}</option>
-                  <option value="off">{t('config.panel.off')}</option>
-                </select>
-              </label>
-            </div>
-            <div className="settings-actions-row">
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={saving === 'harness'}
-                onClick={() => void saveHarness()}
-              >
-                {saving === 'harness' ? t('config.panel.saving') : t('config.panel.saveHarness')}
-              </button>
-            </div>
-          </section>
-
-          <section
-            id="settings-tui-proxies"
-            data-settings-section="settings-tui-proxies"
-            className="config-section"
-          >
-            <h4>{t('config.panel.tuiAgentProxies')}</h4>
-            <p className="form-hint">{t('config.panel.tuiAgentProxiesHint')}</p>
-            {tuiProxyUnavailable && (
-              <p className="form-hint">{t('config.panel.tuiAgentProxiesUnavailable')}</p>
-            )}
-            <div className="config-form-grid">
-              {tuiProxyDraft.map((row, index) => (
-                <label key={row.agent}>
-                  {row.agent}
-                  <select
-                    value={row.mode}
-                    disabled={saving === 'tui-proxies'}
-                    onChange={(event) => {
-                      const mode = event.target.value as TuiProxyMode
-                      setTuiProxyDraft((current) =>
-                        current.map((item, itemIndex) =>
-                          itemIndex === index ? { ...item, mode } : item,
-                        ),
-                      )
-                    }}
-                  >
-                    <option value="inherit">{t('config.panel.tuiAgentProxyInherit')}</option>
-                    <option value="direct">{t('config.panel.tuiAgentProxyDirect')}</option>
-                    <option value="url">{t('config.panel.tuiAgentProxyUrl')}</option>
-                  </select>
-                  {row.mode === 'url' && (
-                    <input
-                      value={row.url}
-                      disabled={saving === 'tui-proxies'}
-                      placeholder={t('config.panel.tuiAgentProxyUrlPlaceholder')}
-                      onChange={(event) => {
-                        const url = event.target.value
-                        setTuiProxyDraft((current) =>
-                          current.map((item, itemIndex) =>
-                            itemIndex === index ? { ...item, url } : item,
-                          ),
-                        )
-                      }}
-                    />
-                  )}
-                </label>
-              ))}
-            </div>
-            <div className="settings-actions-row">
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={saving === 'tui-proxies'}
-                onClick={() => void saveTuiProxies()}
-              >
-                {saving === 'tui-proxies'
-                  ? t('config.panel.saving')
-                  : t('config.panel.saveTuiAgentProxies')}
-              </button>
-            </div>
-          </section>
-
-          <section
-            id="settings-judge"
-            data-settings-section="settings-judge"
-            className="config-section"
-          >
-            <h4>{t('config.panel.judge')}</h4>
-            <p className="form-hint">
-              {doc.judge.configured
-                ? t('config.panel.judgeConfiguredHint')
-                : t('config.panel.judgeDefaultHint')}
-            </p>
-            <div className="config-form-grid">
-              <label>
-                {t('config.panel.provider')}
-                <input
-                  value={drafts.judge.provider}
-                  disabled={saving === 'judge'}
-                  onChange={(event) =>
-                    setDrafts({
-                      ...drafts,
-                      judge: { ...drafts.judge, provider: event.target.value },
-                    })
-                  }
-                />
-              </label>
-              <label>
-                {t('config.panel.endpoint')}
-                <input
-                  value={drafts.judge.endpoint}
-                  disabled={saving === 'judge'}
-                  onChange={(event) =>
-                    setDrafts({
-                      ...drafts,
-                      judge: { ...drafts.judge, endpoint: event.target.value },
-                    })
-                  }
-                />
-              </label>
-              <label>
-                {t('config.panel.timeoutMs')}
-                <input
-                  inputMode="numeric"
-                  value={drafts.judge.timeoutMs}
-                  disabled={saving === 'judge'}
-                  onChange={(event) =>
-                    setDrafts({
-                      ...drafts,
-                      judge: { ...drafts.judge, timeoutMs: event.target.value },
-                    })
-                  }
-                />
-              </label>
-              <label className="checkbox-row config-checkbox">
-                <input
-                  type="checkbox"
-                  checked={drafts.judge.fallbackOnError}
-                  disabled={saving === 'judge'}
-                  onChange={(event) =>
-                    setDrafts({
-                      ...drafts,
-                      judge: { ...drafts.judge, fallbackOnError: event.target.checked },
-                    })
-                  }
-                />
-                {t('config.panel.continueOnJudgeError')}
-              </label>
-            </div>
-            <div className="config-entry-list">
-              {drafts.judge.points.map((point) => (
-                <div className="config-point-row" key={point.id}>
-                  <label>
-                    {getJudgePointLabels()[point.id] ?? point.id}
-                    <input className="readonly-input" value={point.id} readOnly />
-                  </label>
-                  <label>
-                    {t('config.panel.mode')}
+                <div className="config-form-grid" style={{ marginTop: '0.75rem' }}>
+                  <label className="config-field">
+                    <span>{t('config.adaptive.mode')}</span>
                     <select
-                      value={point.mode}
-                      disabled={saving === 'judge'}
-                      onChange={(event) =>
-                        setDrafts({
-                          ...drafts,
-                          judge: {
-                            ...drafts.judge,
-                            points: drafts.judge.points.map((item) =>
-                              item.id === point.id ? { ...item, mode: event.target.value } : item,
-                            ),
-                          },
+                      value={adaptiveDraft.mode}
+                      disabled={
+                        saving === 'adaptive' ||
+                        adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.mode)
+                      }
+                      onChange={(e) =>
+                        setAdaptiveDraft({
+                          ...adaptiveDraft,
+                          mode: e.target.value as AdaptiveRoutingMode,
                         })
                       }
                     >
-                      {getJudgeModes().map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
+                      <option value="auto">{t('config.adaptive.modeAuto')}</option>
+                      <option value="regular">{t('config.adaptive.modeRegular')}</option>
+                      <option value="economy">{t('config.adaptive.modeEconomy')}</option>
+                    </select>
+                  </label>
+
+                  <label className="config-field">
+                    <span>{t('config.adaptive.regularModel')}</span>
+                    {(() => {
+                      const options = adaptiveCandidateModelOptions(providersDraft)
+                      const inList = options.some((opt) => opt.value === adaptiveDraft.regularModel)
+                      const disabled =
+                        saving === 'adaptive' ||
+                        adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.regularModel)
+                      return (
+                        <>
+                          {options.length > 0 && (
+                            <select
+                              value={inList ? adaptiveDraft.regularModel : '__custom__'}
+                              disabled={disabled}
+                              onChange={(e) => {
+                                const next = e.target.value
+                                setAdaptiveDraft({
+                                  ...adaptiveDraft,
+                                  regularModel: next === '__custom__' ? '' : next,
+                                })
+                              }}
+                            >
+                              {options.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                              <option value="__custom__">{t('config.adaptive.customModel')}</option>
+                            </select>
+                          )}
+                          {(options.length === 0 || !inList) && (
+                            <input
+                              type="text"
+                              placeholder="ark/deepseek-v4.1-flash"
+                              value={adaptiveDraft.regularModel}
+                              disabled={disabled}
+                              onChange={(e) =>
+                                setAdaptiveDraft({ ...adaptiveDraft, regularModel: e.target.value })
+                              }
+                            />
+                          )}
+                        </>
+                      )
+                    })()}
+                  </label>
+
+                  <label className="config-field">
+                    <span>{t('config.adaptive.economyModel')}</span>
+                    {(() => {
+                      const options = adaptiveCandidateModelOptions(providersDraft)
+                      const inList = options.some((opt) => opt.value === adaptiveDraft.economyModel)
+                      const disabled =
+                        saving === 'adaptive' ||
+                        adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.economyModel)
+                      return (
+                        <>
+                          {options.length > 0 && (
+                            <select
+                              value={inList ? adaptiveDraft.economyModel : '__custom__'}
+                              disabled={disabled}
+                              onChange={(e) => {
+                                const next = e.target.value
+                                setAdaptiveDraft({
+                                  ...adaptiveDraft,
+                                  economyModel: next === '__custom__' ? '' : next,
+                                })
+                              }}
+                            >
+                              {options.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                              <option value="__custom__">{t('config.adaptive.customModel')}</option>
+                            </select>
+                          )}
+                          {(options.length === 0 || !inList) && (
+                            <input
+                              type="text"
+                              placeholder="ark/deepseek-v4.1-flash-economy"
+                              value={adaptiveDraft.economyModel}
+                              disabled={disabled}
+                              onChange={(e) =>
+                                setAdaptiveDraft({ ...adaptiveDraft, economyModel: e.target.value })
+                              }
+                            />
+                          )}
+                        </>
+                      )
+                    })()}
+                  </label>
+
+                  <label className="config-field">
+                    <span>{t('config.adaptive.baseProvider')}</span>
+                    <select
+                      value={adaptiveDraft.baseProvider}
+                      disabled={
+                        saving === 'adaptive' ||
+                        adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.baseProvider)
+                      }
+                      onChange={(e) =>
+                        setAdaptiveDraft({ ...adaptiveDraft, baseProvider: e.target.value })
+                      }
+                    >
+                      <option value="">{t('config.adaptive.noBaseProvider')}</option>
+                      {adaptiveDraft.baseProvider &&
+                        !adaptiveBaseProviderOptions(providersDraft).includes(
+                          adaptiveDraft.baseProvider,
+                        ) && (
+                          <option value={adaptiveDraft.baseProvider}>
+                            {adaptiveDraft.baseProvider}
+                          </option>
+                        )}
+                      {adaptiveBaseProviderOptions(providersDraft).map((provider) => (
+                        <option key={provider} value={provider}>
+                          {provider}
                         </option>
                       ))}
                     </select>
                   </label>
-                  {KNOWN_JUDGE_POINTS.has(point.id) ? (
-                    <span />
-                  ) : (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={t('config.panel.removeItem', { name: point.id })}
-                      onClick={() =>
-                        setDrafts({
-                          ...drafts,
-                          judge: {
-                            ...drafts.judge,
-                            points: drafts.judge.points.filter((item) => item.id !== point.id),
-                          },
+
+                  <label className="config-field">
+                    <span>{t('config.adaptive.timezone')}</span>
+                    <input
+                      type="text"
+                      placeholder="Asia/Shanghai"
+                      value={adaptiveDraft.timezone}
+                      disabled={
+                        saving === 'adaptive' ||
+                        adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.timezone)
+                      }
+                      onChange={(e) =>
+                        setAdaptiveDraft({ ...adaptiveDraft, timezone: e.target.value })
+                      }
+                    />
+                  </label>
+
+                  <label className="config-field">
+                    <span>{t('config.adaptive.offPeak')}</span>
+                    <input
+                      type="text"
+                      placeholder="01:00-07:00"
+                      value={adaptiveDraft.offPeak}
+                      disabled={
+                        saving === 'adaptive' ||
+                        adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.offPeak)
+                      }
+                      onChange={(e) =>
+                        setAdaptiveDraft({ ...adaptiveDraft, offPeak: e.target.value })
+                      }
+                    />
+                  </label>
+
+                  <label className="config-field">
+                    <span>{t('config.adaptive.probeRatio')}</span>
+                    <input
+                      type="text"
+                      placeholder="0.10"
+                      value={adaptiveDraft.probeRatio}
+                      disabled={
+                        saving === 'adaptive' ||
+                        adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.probeRatio)
+                      }
+                      onChange={(e) =>
+                        setAdaptiveDraft({ ...adaptiveDraft, probeRatio: e.target.value })
+                      }
+                    />
+                  </label>
+
+                  <label className="config-field">
+                    <span>{t('config.adaptive.cooldownSeconds')}</span>
+                    <input
+                      type="text"
+                      placeholder="300"
+                      value={adaptiveDraft.cooldownSeconds}
+                      disabled={
+                        saving === 'adaptive' ||
+                        adaptiveDraft.fromEnvKeys.has(ADAPTIVE_CONFIG_KEYS.cooldownSeconds)
+                      }
+                      onChange={(e) =>
+                        setAdaptiveDraft({ ...adaptiveDraft, cooldownSeconds: e.target.value })
+                      }
+                    />
+                  </label>
+                </div>
+
+                <div className="settings-actions-row" style={{ marginTop: '1rem' }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={saving === 'adaptive'}
+                    onClick={() => void saveAdaptive()}
+                  >
+                    {saving === 'adaptive'
+                      ? t('config.panel.saving')
+                      : t('config.adaptive.save')}
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {quotaRouterDraft && (
+              <section
+                id="settings-quota-router"
+                data-settings-section="settings-quota-router"
+                className="config-section"
+              >
+                <h4>{t('config.quotaRouter.title')}</h4>
+                <p className="form-hint">{t('config.quotaRouter.hint')}</p>
+
+                {quotaRouterStatus && (
+                  <div
+                    className="config-status-card"
+                    style={{
+                      border: '1px solid var(--border)',
+                      borderRadius: '8px',
+                      padding: '0.85rem 1rem',
+                      marginBottom: '1rem',
+                      background: 'var(--bg-subtle, rgba(128,128,128,0.06))',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.75rem',
+                        marginBottom: '0.5rem',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <strong>{t('config.quotaRouter.statusTitle')}</strong>
+                        <span className="badge">
+                          {quotaRouterStatus.enabled
+                            ? t('config.quotaRouter.enabled')
+                            : t('config.quotaRouter.disabled')}
+                        </span>
+                        {quotaRouterStatus.primarySnapshot && (
+                          <span className="badge">
+                            {quotaRouterStatus.primarySnapshot.health}
+                            {quotaRouterStatus.primarySnapshot.stale
+                              ? ` (${t('config.quotaRouter.stale')})`
+                              : ''}
+                          </span>
+                        )}
+                      </div>
+                      {api.refreshQuotaRouterStatus && (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          disabled={quotaRouterRefreshing}
+                          onClick={() => void refreshQuotaRouter()}
+                        >
+                          {quotaRouterRefreshing
+                            ? t('config.quotaRouter.refreshing')
+                            : t('config.quotaRouter.refresh')}
+                        </button>
+                      )}
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                        gap: '0.5rem 1rem',
+                        fontSize: '0.9rem',
+                      }}
+                    >
+                      <div>
+                        <span className="muted">{t('config.quotaRouter.weights')}: </span>
+                        <strong>
+                          {quotaRouterStatus.primaryId} {Math.round(quotaRouterStatus.primaryWeight * 100)}%
+                          {' / '}
+                          {quotaRouterStatus.secondaryId} {Math.round(quotaRouterStatus.secondaryWeight * 100)}%
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="muted">{t('config.quotaRouter.pressure')}: </span>
+                        <strong>{Math.round(quotaRouterStatus.primaryPressure * 100)}%</strong>
+                      </div>
+                      <div>
+                        <span className="muted">{t('config.quotaRouter.secondaryRpmLabel')}: </span>
+                        <strong>
+                          {quotaRouterStatus.secondaryRateLimit.currentRpm} /{' '}
+                          {quotaRouterStatus.secondaryRateLimit.rpmLimit}
+                        </strong>
+                        <span className="muted">
+                          {' '}
+                          (soft {quotaRouterStatus.secondaryRateLimit.softRpm}, hard{' '}
+                          {quotaRouterStatus.secondaryRateLimit.hardRpm})
+                        </span>
+                      </div>
+                    </div>
+
+                    <div style={{ fontSize: '0.85rem', marginTop: '0.4rem' }}>
+                      <span className="muted">{t('config.quotaRouter.reason')}: </span>
+                      <span>{quotaRouterStatus.reason}</span>
+                    </div>
+
+                    {quotaRouterStatus.primarySnapshot?.windows?.length ? (
+                      <div style={{ marginTop: '0.5rem', fontSize: '0.85rem' }}>
+                        <span className="muted">{t('config.quotaRouter.windows')}: </span>
+                        {quotaRouterStatus.primarySnapshot.windows.map((w) => (
+                          <span key={w.name} style={{ marginRight: '0.75rem' }}>
+                            <code>{w.name}</code>: {(w.usedRatio * 100).toFixed(1)}%
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="muted" style={{ fontSize: '0.85rem', margin: '0.4rem 0 0' }}>
+                        {t('config.quotaRouter.noSnapshot')}
+                      </p>
+                    )}
+
+                    {quotaRouterStatus.refreshError && (
+                      <p className="error-text" style={{ fontSize: '0.85rem', margin: '0.4rem 0 0' }}>
+                        {quotaRouterStatus.refreshError}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="config-grid">
+                  <label>
+                    <span>{t('config.quotaRouter.mode')}</span>
+                    <input
+                      value={quotaRouterDraft.mode}
+                      disabled={
+                        saving === 'quota-router' ||
+                        quotaRouterDraft.fromEnvKeys.has(QUOTA_ROUTER_CONFIG_KEYS.mode)
+                      }
+                      placeholder="auto"
+                      onChange={(e) =>
+                        setQuotaRouterDraft({ ...quotaRouterDraft, mode: e.target.value })
+                      }
+                    />
+                  </label>
+
+                  {(['primary', 'secondary'] as const).map((target) => {
+                    const providerField =
+                      target === 'primary' ? 'primaryProvider' : 'secondaryProvider'
+                    const modelField = target === 'primary' ? 'primaryModel' : 'secondaryModel'
+                    const providerLabel =
+                      target === 'primary'
+                        ? t('config.quotaRouter.primaryProvider')
+                        : t('config.quotaRouter.secondaryProvider')
+                    const modelLabel =
+                      target === 'primary'
+                        ? t('config.quotaRouter.primaryModel')
+                        : t('config.quotaRouter.secondaryModel')
+                    const providerValue = quotaRouterDraft[providerField]
+                    const modelValue = quotaRouterDraft[modelField]
+                    const providerDisabled =
+                      saving === 'quota-router' ||
+                      quotaRouterDraft.fromEnvKeys.has(QUOTA_ROUTER_CONFIG_KEYS[providerField])
+                    const modelDisabled =
+                      saving === 'quota-router' ||
+                      quotaRouterDraft.fromEnvKeys.has(QUOTA_ROUTER_CONFIG_KEYS[modelField])
+                    const providerOptions = quotaRouterProviderOptions(providersDraft)
+                    const providerInList = providerOptions.includes(providerValue)
+                    const modelOptions = quotaRouterModelOptions(providersDraft, providerValue)
+                    const modelInList = modelOptions.some((opt) => opt.value === modelValue)
+
+                    return (
+                      <div key={target} style={{ display: 'contents' }}>
+                        <label>
+                          <span>{providerLabel}</span>
+                          {providerOptions.length > 0 && (
+                            <select
+                              value={providerInList ? providerValue : '__custom__'}
+                              disabled={providerDisabled}
+                              onChange={(e) => {
+                                const next = e.target.value
+                                if (next === '__custom__') {
+                                  setQuotaRouterDraft({
+                                    ...quotaRouterDraft,
+                                    [providerField]: '',
+                                  })
+                                  return
+                                }
+                                setQuotaRouterDraft(
+                                  selectQuotaRouterProvider(
+                                    quotaRouterDraft,
+                                    target,
+                                    next,
+                                    providersDraft,
+                                  ),
+                                )
+                              }}
+                            >
+                              {providerOptions.map((provider) => (
+                                <option key={provider} value={provider}>
+                                  {provider}
+                                </option>
+                              ))}
+                              <option value="__custom__">
+                                {t('config.quotaRouter.customProvider')}
+                              </option>
+                            </select>
+                          )}
+                          {(providerOptions.length === 0 || !providerInList) && (
+                            <input
+                              value={providerValue}
+                              disabled={providerDisabled}
+                              onChange={(e) =>
+                                setQuotaRouterDraft({
+                                  ...quotaRouterDraft,
+                                  [providerField]: e.target.value,
+                                })
+                              }
+                            />
+                          )}
+                        </label>
+
+                        <label>
+                          <span>{modelLabel}</span>
+                          {modelOptions.length > 0 && (
+                            <select
+                              value={modelInList ? modelValue : '__custom__'}
+                              disabled={modelDisabled}
+                              onChange={(e) => {
+                                const next = e.target.value
+                                setQuotaRouterDraft({
+                                  ...quotaRouterDraft,
+                                  [modelField]: next === '__custom__' ? '' : next,
+                                })
+                              }}
+                            >
+                              {modelOptions.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                              <option value="__custom__">
+                                {t('config.quotaRouter.customModel')}
+                              </option>
+                            </select>
+                          )}
+                          {(modelOptions.length === 0 || !modelInList) && (
+                            <input
+                              value={modelValue}
+                              disabled={modelDisabled}
+                              onChange={(e) =>
+                                setQuotaRouterDraft({
+                                  ...quotaRouterDraft,
+                                  [modelField]: e.target.value,
+                                })
+                              }
+                            />
+                          )}
+                        </label>
+                      </div>
+                    )
+                  })}
+
+                  <label>
+                    <span>{t('config.quotaRouter.primaryProbeType')}</span>
+                    <select
+                      value={quotaRouterDraft.primaryProbeType}
+                      disabled={
+                        saving === 'quota-router' ||
+                        quotaRouterDraft.fromEnvKeys.has(QUOTA_ROUTER_CONFIG_KEYS.primaryProbeType)
+                      }
+                      onChange={(e) =>
+                        setQuotaRouterDraft({
+                          ...quotaRouterDraft,
+                          primaryProbeType: e.target.value,
                         })
                       }
                     >
-                      <Trash2 size={16} />
-                    </button>
-                  )}
+                      <option value="ark">ark</option>
+                      <option value="command">command (plugin)</option>
+                      <option value="rate_limit">rate_limit</option>
+                    </select>
+                  </label>
+
+                  <label>
+                    <span>{t('config.quotaRouter.primaryProbeEndpoint')}</span>
+                    <input
+                      value={quotaRouterDraft.primaryProbeEndpoint}
+                      disabled={
+                        saving === 'quota-router' ||
+                        quotaRouterDraft.fromEnvKeys.has(
+                          QUOTA_ROUTER_CONFIG_KEYS.primaryProbeEndpoint,
+                        )
+                      }
+                      onChange={(e) =>
+                        setQuotaRouterDraft({
+                          ...quotaRouterDraft,
+                          primaryProbeEndpoint: e.target.value,
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    <span>{t('config.quotaRouter.secondaryRpm')}</span>
+                    <input
+                      value={quotaRouterDraft.secondaryRpm}
+                      disabled={
+                        saving === 'quota-router' ||
+                        quotaRouterDraft.fromEnvKeys.has(QUOTA_ROUTER_CONFIG_KEYS.secondaryRpm)
+                      }
+                      onChange={(e) =>
+                        setQuotaRouterDraft({ ...quotaRouterDraft, secondaryRpm: e.target.value })
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    <span>{t('config.quotaRouter.secondarySoftRpm')}</span>
+                    <input
+                      value={quotaRouterDraft.secondarySoftRpm}
+                      disabled={
+                        saving === 'quota-router' ||
+                        quotaRouterDraft.fromEnvKeys.has(QUOTA_ROUTER_CONFIG_KEYS.secondarySoftRpm)
+                      }
+                      onChange={(e) =>
+                        setQuotaRouterDraft({
+                          ...quotaRouterDraft,
+                          secondarySoftRpm: e.target.value,
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    <span>{t('config.quotaRouter.secondaryHardRpm')}</span>
+                    <input
+                      value={quotaRouterDraft.secondaryHardRpm}
+                      disabled={
+                        saving === 'quota-router' ||
+                        quotaRouterDraft.fromEnvKeys.has(QUOTA_ROUTER_CONFIG_KEYS.secondaryHardRpm)
+                      }
+                      onChange={(e) =>
+                        setQuotaRouterDraft({
+                          ...quotaRouterDraft,
+                          secondaryHardRpm: e.target.value,
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    <span>{t('config.quotaRouter.softPressure')}</span>
+                    <input
+                      value={quotaRouterDraft.softPressure}
+                      disabled={
+                        saving === 'quota-router' ||
+                        quotaRouterDraft.fromEnvKeys.has(QUOTA_ROUTER_CONFIG_KEYS.softPressure)
+                      }
+                      onChange={(e) =>
+                        setQuotaRouterDraft({ ...quotaRouterDraft, softPressure: e.target.value })
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    <span>{t('config.quotaRouter.tightPressure')}</span>
+                    <input
+                      value={quotaRouterDraft.tightPressure}
+                      disabled={
+                        saving === 'quota-router' ||
+                        quotaRouterDraft.fromEnvKeys.has(QUOTA_ROUTER_CONFIG_KEYS.tightPressure)
+                      }
+                      onChange={(e) =>
+                        setQuotaRouterDraft({ ...quotaRouterDraft, tightPressure: e.target.value })
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    <span>{t('config.quotaRouter.exhaustPressure')}</span>
+                    <input
+                      value={quotaRouterDraft.exhaustPressure}
+                      disabled={
+                        saving === 'quota-router' ||
+                        quotaRouterDraft.fromEnvKeys.has(QUOTA_ROUTER_CONFIG_KEYS.exhaustPressure)
+                      }
+                      onChange={(e) =>
+                        setQuotaRouterDraft({
+                          ...quotaRouterDraft,
+                          exhaustPressure: e.target.value,
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    <span>{t('config.quotaRouter.pollIntervalSeconds')}</span>
+                    <input
+                      value={quotaRouterDraft.pollIntervalSeconds}
+                      disabled={
+                        saving === 'quota-router' ||
+                        quotaRouterDraft.fromEnvKeys.has(
+                          QUOTA_ROUTER_CONFIG_KEYS.pollIntervalSeconds,
+                        )
+                      }
+                      onChange={(e) =>
+                        setQuotaRouterDraft({
+                          ...quotaRouterDraft,
+                          pollIntervalSeconds: e.target.value,
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    <span>{t('config.quotaRouter.stateFile')}</span>
+                    <input
+                      value={quotaRouterDraft.stateFile}
+                      disabled={
+                        saving === 'quota-router' ||
+                        quotaRouterDraft.fromEnvKeys.has(QUOTA_ROUTER_CONFIG_KEYS.stateFile)
+                      }
+                      onChange={(e) =>
+                        setQuotaRouterDraft({ ...quotaRouterDraft, stateFile: e.target.value })
+                      }
+                    />
+                  </label>
                 </div>
-              ))}
-            </div>
-            <div className="config-add-row">
-              <label>
-                {t('config.panel.decisionPoint')}
-                <input
-                  value={newPointId}
-                  placeholder="custom.point"
-                  onChange={(event) => setNewPointId(event.target.value)}
-                />
-              </label>
-              <div className="config-entry-actions">
-                <button type="button" className="secondary" onClick={addJudgePoint}>
-                  {t('config.panel.addPoint')}
-                </button>
-              </div>
-            </div>
-            <div className="settings-actions-row">
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={saving === 'judge'}
-                onClick={() => void saveJudge()}
+
+                <div className="settings-actions-row" style={{ marginTop: '1rem' }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={saving === 'quota-router'}
+                    onClick={() => void saveQuotaRouter()}
+                  >
+                    {saving === 'quota-router'
+                      ? t('config.panel.saving')
+                      : t('config.quotaRouter.save')}
+                  </button>
+                </div>
+              </section>
+            )}
+
+            <section
+              id="settings-proxies"
+              data-settings-section="settings-proxies"
+              className="config-section"
+            >
+              <h4>{t('config.panel.networkProxies')}</h4>
+              <p className="form-hint">{t('config.panel.proxiesHint')}</p>
+
+              <div
+                className="provider-table-wrapper"
+                style={{ overflowX: 'auto', marginTop: '0.75rem' }}
               >
-                {saving === 'judge' ? t('config.panel.saving') : t('config.panel.saveJudge')}
-              </button>
-              {doc.judge.configured && (
+                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                      <th style={{ padding: '0.5rem' }}>{t('config.panel.proxyId')}</th>
+                      <th style={{ padding: '0.5rem' }}>{t('config.panel.proxyUrl')}</th>
+                      <th style={{ padding: '0.5rem' }}>{t('config.panel.descriptionLabel')}</th>
+                      <th style={{ padding: '0.5rem' }}>{t('config.panel.usedBy')}</th>
+                      <th style={{ padding: '0.5rem', width: '5.5rem' }}>
+                        {t('config.panel.actions')}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {proxiesDraft.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={5}
+                          style={{ padding: '1rem', textAlign: 'center' }}
+                          className="muted"
+                        >
+                          {t('config.panel.noProxies')}
+                        </td>
+                      </tr>
+                    ) : (
+                      proxiesDraft.map((p) => {
+                        const isEditing = editingProxyId === p.id
+                        const providersUsing = (providersDraft?.providers ?? [])
+                          .filter((row) => row.proxy.trim() === p.id || row.proxy.trim() === p.url)
+                          .map((row) => row.name)
+
+                        return (
+                          <tr key={p.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                            <td style={{ padding: '0.5rem', fontWeight: 600 }}>
+                              <span
+                                className="badge"
+                                style={{ fontSize: '0.75rem', fontFamily: 'monospace' }}
+                              >
+                                {p.id}
+                              </span>
+                            </td>
+                            <td style={{ padding: '0.5rem' }}>
+                              {isEditing ? (
+                                <input
+                                  value={editProxyUrl}
+                                  onChange={(e) => setEditProxyUrl(e.target.value)}
+                                  placeholder={t('config.panel.proxyUrlExample')}
+                                  style={{ width: '100%', minWidth: '12rem' }}
+                                />
+                              ) : (
+                                <span style={{ fontFamily: 'monospace', fontSize: '0.85rem' }}>
+                                  {p.url}
+                                </span>
+                              )}
+                            </td>
+                            <td style={{ padding: '0.5rem' }}>
+                              {isEditing ? (
+                                <input
+                                  value={editProxyDesc}
+                                  onChange={(e) => setEditProxyDesc(e.target.value)}
+                                  placeholder={t('config.panel.optionalDescription')}
+                                  style={{ width: '100%', minWidth: '10rem' }}
+                                />
+                              ) : (
+                                <span className="muted" style={{ fontSize: '0.85rem' }}>
+                                  {p.description || '—'}
+                                </span>
+                              )}
+                            </td>
+                            <td style={{ padding: '0.5rem' }}>
+                              {providersUsing.length > 0 ? (
+                                <div style={{ display: 'flex', gap: '0.25rem', flexWrap: 'wrap' }}>
+                                  {providersUsing.map((pName) => (
+                                    <span
+                                      key={pName}
+                                      className="badge"
+                                      style={{ fontSize: '0.7rem' }}
+                                    >
+                                      {pName}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="muted" style={{ fontSize: '0.8rem' }}>
+                                  {t('config.panel.noneLowercase')}
+                                </span>
+                              )}
+                            </td>
+                            <td style={{ padding: '0.5rem' }}>
+                              <div style={{ display: 'flex', gap: '0.35rem' }}>
+                                {isEditing ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="btn-icon"
+                                      title={t('config.panel.saveProxy')}
+                                      onClick={() => handleSaveEditProxy(p.id)}
+                                    >
+                                      <Check size={16} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn-icon"
+                                      title={t('config.panel.cancel')}
+                                      onClick={() => {
+                                        setEditingProxyId(null)
+                                        setProxyFormError('')
+                                      }}
+                                    >
+                                      <X size={16} />
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="btn-icon"
+                                      title={t('config.panel.editProxy')}
+                                      disabled={saving === 'proxies'}
+                                      onClick={() => handleStartEditProxy(p)}
+                                    >
+                                      <Edit2 size={15} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn-icon"
+                                      title={t('config.panel.deleteProxy', { id: p.id })}
+                                      disabled={saving === 'proxies'}
+                                      onClick={() => handleDeleteProxy(p.id)}
+                                    >
+                                      <Trash2 size={16} />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div
+                style={{
+                  marginTop: '1rem',
+                  padding: '0.85rem',
+                  background: 'var(--color-bg-secondary, rgba(255,255,255,0.03))',
+                  borderRadius: '6px',
+                  border: '1px solid var(--border-subtle)',
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.5rem' }}>
+                  {t('config.panel.addNewProxy')}
+                </div>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr)) auto',
+                    gap: '0.6rem',
+                    alignItems: 'start',
+                  }}
+                >
+                  <div>
+                    <input
+                      value={newProxyId}
+                      placeholder={t('config.panel.proxyIdExample')}
+                      onChange={(e) => {
+                        setNewProxyId(e.target.value)
+                        setProxyFormError('')
+                      }}
+                      disabled={saving === 'proxies'}
+                      style={{ width: '100%' }}
+                    />
+                    <div className="form-hint" style={{ fontSize: '0.7rem' }}>
+                      {t('config.panel.identifier')}
+                    </div>
+                  </div>
+                  <div>
+                    <input
+                      value={newProxyUrl}
+                      placeholder={t('config.panel.proxyUrlPlaceholder')}
+                      onChange={(e) => {
+                        setNewProxyUrl(e.target.value)
+                        setProxyFormError('')
+                      }}
+                      disabled={saving === 'proxies'}
+                      style={{ width: '100%' }}
+                    />
+                    <div className="form-hint" style={{ fontSize: '0.7rem' }}>
+                      http://, https://, socks5://
+                    </div>
+                  </div>
+                  <div>
+                    <input
+                      value={newProxyDesc}
+                      placeholder={t('config.panel.descriptionOptional')}
+                      onChange={(e) => setNewProxyDesc(e.target.value)}
+                      disabled={saving === 'proxies'}
+                      style={{ width: '100%' }}
+                    />
+                    <div className="form-hint" style={{ fontSize: '0.7rem' }}>
+                      {t('config.panel.optionalLabel')}
+                    </div>
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={handleAddProxy}
+                      disabled={saving === 'proxies' || !newProxyId.trim() || !newProxyUrl.trim()}
+                      style={{ whiteSpace: 'nowrap', marginTop: '1px' }}
+                    >
+                      {t('config.panel.addProxy')}
+                    </button>
+                  </div>
+                </div>
+                {proxyFormError && (
+                  <div
+                    style={{
+                      color: 'var(--color-danger, #ef4444)',
+                      fontSize: '0.8rem',
+                      marginTop: '0.4rem',
+                    }}
+                  >
+                    {renderMessage(proxyFormError)}
+                  </div>
+                )}
+              </div>
+
+              <div className="settings-actions-row" style={{ marginTop: '1rem' }}>
                 <button
                   type="button"
-                  className="danger"
-                  disabled={saving === 'judge-remove'}
-                  onClick={() => void removeJudge()}
+                  className="btn-primary"
+                  disabled={saving === 'proxies'}
+                  onClick={() => void saveProxies()}
                 >
-                  {saving === 'judge-remove'
-                    ? t('config.panel.removing')
-                    : t('config.panel.removeJudge')}
+                  {saving === 'proxies' ? t('config.panel.saving') : t('config.panel.saveProxies')}
                 </button>
-              )}
-            </div>
-          </section>
+              </div>
+            </section>
 
-          <section
-            id="settings-other"
-            data-settings-section="settings-other"
-            className="config-section"
-          >
-            <h4>{t('config.panel.otherSettings')}</h4>
-            <p className="form-hint">{t('config.panel.scalarSettingsHint')}</p>
-            {doc.entries.length === 0 ? (
-              <p className="muted">{t('config.panel.noExtraSettings')}</p>
-            ) : (
-              <div className="config-entry-list">
-                {doc.entries.map((entry) => (
-                  <div className="config-entry-row" key={entry.key}>
-                    <label>
-                      {configLabel(entry.key)}
-                      {entry.fromEnv && (
-                        <span className="config-env-note">{t('config.panel.fromEnvironment')}</span>
+            <section
+              id="settings-tool-mode"
+              data-settings-section="settings-tool-mode"
+              className="config-section"
+            >
+              <h4>{t('config.panel.toolMode')}</h4>
+              <div className="config-form-grid">
+                <label>
+                  {t('config.panel.mode')}
+                  {doc.mode.fromEnv && (
+                    <span className="config-env-note">{t('config.panel.fromEnvironment')}</span>
+                  )}
+                  <select
+                    value={drafts.mode}
+                    disabled={doc.mode.fromEnv || saving === 'mode'}
+                    onChange={(event) => setDrafts({ ...drafts, mode: event.target.value })}
+                  >
+                    {getModeOptions().map((option) => (
+                      <option key={option.value || 'unset'} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                    {drafts.mode &&
+                      !getModeOptions().some((option) => option.value === drafts.mode) && (
+                        <option value={drafts.mode}>{drafts.mode}</option>
                       )}
-                      <input className="readonly-input" value={entry.key} readOnly />
-                    </label>
-                    {typeof entry.value === 'boolean' ? (
-                      <label>
-                        {t('config.panel.value')}
-                        <select
-                          value={drafts.entries[entry.key] ?? formatScalar(entry.value)}
-                          disabled={entry.fromEnv || saving === entry.key}
-                          onChange={(event) =>
-                            setDrafts({
-                              ...drafts,
-                              entries: { ...drafts.entries, [entry.key]: event.target.value },
-                            })
-                          }
-                        >
-                          <option value="true">true</option>
-                          <option value="false">false</option>
-                        </select>
-                      </label>
-                    ) : (
-                      <label>
-                        {t('config.panel.value')}
-                        <input
-                          value={drafts.entries[entry.key] ?? ''}
-                          disabled={entry.fromEnv || saving === entry.key}
-                          onChange={(event) =>
-                            setDrafts({
-                              ...drafts,
-                              entries: { ...drafts.entries, [entry.key]: event.target.value },
-                            })
-                          }
-                        />
-                      </label>
+                  </select>
+                </label>
+              </div>
+              <div className="settings-actions-row">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={saving === 'mode'}
+                  onClick={() => void saveMode()}
+                >
+                  {saving === 'mode' ? t('config.panel.saving') : t('config.panel.saveToolMode')}
+                </button>
+              </div>
+            </section>
+
+            <section
+              id="settings-harness"
+              data-settings-section="settings-harness"
+              className="config-section"
+            >
+              <h4>{t('config.panel.harness')}</h4>
+              <p className="form-hint">{t('config.panel.harnessHint')}</p>
+              <div className="config-form-grid">
+                <label>
+                  {t('config.panel.maxTurns')}
+                  {doc.harness.maxTurns.fromEnv && (
+                    <span className="config-env-note">{t('config.panel.fromEnvironment')}</span>
+                  )}
+                  <input
+                    inputMode="numeric"
+                    value={drafts.harness.maxTurns}
+                    disabled={doc.harness.maxTurns.fromEnv || saving === 'harness'}
+                    placeholder="25"
+                    onChange={(event) =>
+                      setDrafts({
+                        ...drafts,
+                        harness: { ...drafts.harness, maxTurns: event.target.value },
+                      })
+                    }
+                  />
+                  <span className="form-hint">{t('config.panel.maxTurnsHint')}</span>
+                </label>
+                <label>
+                  {t('config.panel.stagnationThreshold')}
+                  {doc.harness.stagnationThreshold.fromEnv && (
+                    <span className="config-env-note">{t('config.panel.fromEnvironment')}</span>
+                  )}
+                  <input
+                    inputMode="numeric"
+                    value={drafts.harness.stagnationThreshold}
+                    disabled={doc.harness.stagnationThreshold.fromEnv || saving === 'harness'}
+                    placeholder="6"
+                    onChange={(event) =>
+                      setDrafts({
+                        ...drafts,
+                        harness: { ...drafts.harness, stagnationThreshold: event.target.value },
+                      })
+                    }
+                  />
+                  <span className="form-hint">{t('config.panel.stagnationHint')}</span>
+                </label>
+                <label>
+                  {t('config.panel.explorationBudget')}
+                  {doc.harness.explorationBudget.fromEnv && (
+                    <span className="config-env-note">{t('config.panel.fromEnvironment')}</span>
+                  )}
+                  <input
+                    inputMode="numeric"
+                    value={drafts.harness.explorationBudget}
+                    disabled={doc.harness.explorationBudget.fromEnv || saving === 'harness'}
+                    placeholder={t('config.panel.optional')}
+                    onChange={(event) =>
+                      setDrafts({
+                        ...drafts,
+                        harness: { ...drafts.harness, explorationBudget: event.target.value },
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  {t('config.panel.reviewInterval')}
+                  {doc.harness.periodicReviewInterval.fromEnv && (
+                    <span className="config-env-note">{t('config.panel.fromEnvironment')}</span>
+                  )}
+                  <input
+                    inputMode="numeric"
+                    value={drafts.harness.periodicReviewInterval}
+                    disabled={doc.harness.periodicReviewInterval.fromEnv || saving === 'harness'}
+                    placeholder={t('config.panel.optional')}
+                    onChange={(event) =>
+                      setDrafts({
+                        ...drafts,
+                        harness: { ...drafts.harness, periodicReviewInterval: event.target.value },
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  {t('config.panel.circuitBreaker')}
+                  {doc.harness.circuitBreakerEnabled.fromEnv && (
+                    <span className="config-env-note">{t('config.panel.fromEnvironment')}</span>
+                  )}
+                  <select
+                    value={drafts.harness.circuitBreaker}
+                    disabled={doc.harness.circuitBreakerEnabled.fromEnv || saving === 'harness'}
+                    onChange={(event) =>
+                      setDrafts({
+                        ...drafts,
+                        harness: {
+                          ...drafts.harness,
+                          circuitBreaker: event.target
+                            .value as ConfigDrafts['harness']['circuitBreaker'],
+                        },
+                      })
+                    }
+                  >
+                    <option value="default">{t('config.panel.defaultOn')}</option>
+                    <option value="on">{t('config.panel.on')}</option>
+                    <option value="off">{t('config.panel.off')}</option>
+                  </select>
+                </label>
+              </div>
+              <div className="settings-actions-row">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={saving === 'harness'}
+                  onClick={() => void saveHarness()}
+                >
+                  {saving === 'harness' ? t('config.panel.saving') : t('config.panel.saveHarness')}
+                </button>
+              </div>
+            </section>
+
+            <section
+              id="settings-tui-proxies"
+              data-settings-section="settings-tui-proxies"
+              className="config-section"
+            >
+              <h4>{t('config.panel.tuiAgentProxies')}</h4>
+              <p className="form-hint">{t('config.panel.tuiAgentProxiesHint')}</p>
+              {tuiProxyUnavailable && (
+                <p className="form-hint">{t('config.panel.tuiAgentProxiesUnavailable')}</p>
+              )}
+              <div className="config-form-grid">
+                {tuiProxyDraft.map((row, index) => (
+                  <label key={row.agent}>
+                    {row.agent}
+                    <select
+                      value={row.mode}
+                      disabled={saving === 'tui-proxies'}
+                      onChange={(event) => {
+                        const mode = event.target.value as TuiProxyMode
+                        setTuiProxyDraft((current) =>
+                          current.map((item, itemIndex) =>
+                            itemIndex === index ? { ...item, mode } : item,
+                          ),
+                        )
+                      }}
+                    >
+                      <option value="inherit">{t('config.panel.tuiAgentProxyInherit')}</option>
+                      <option value="direct">{t('config.panel.tuiAgentProxyDirect')}</option>
+                      <option value="url">{t('config.panel.tuiAgentProxyUrl')}</option>
+                    </select>
+                    {row.mode === 'url' && (
+                      <input
+                        value={row.url}
+                        disabled={saving === 'tui-proxies'}
+                        placeholder={t('config.panel.tuiAgentProxyUrlPlaceholder')}
+                        onChange={(event) => {
+                          const url = event.target.value
+                          setTuiProxyDraft((current) =>
+                            current.map((item, itemIndex) =>
+                              itemIndex === index ? { ...item, url } : item,
+                            ),
+                          )
+                        }}
+                      />
                     )}
-                    <div className="config-entry-actions">
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={entry.fromEnv || saving === entry.key}
-                        onClick={() => void saveEntry(entry.key)}
+                  </label>
+                ))}
+              </div>
+              <div className="settings-actions-row">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={saving === 'tui-proxies'}
+                  onClick={() => void saveTuiProxies()}
+                >
+                  {saving === 'tui-proxies'
+                    ? t('config.panel.saving')
+                    : t('config.panel.saveTuiAgentProxies')}
+                </button>
+              </div>
+            </section>
+
+            <section
+              id="settings-judge"
+              data-settings-section="settings-judge"
+              className="config-section"
+            >
+              <h4>{t('config.panel.judge')}</h4>
+              <p className="form-hint">
+                {doc.judge.configured
+                  ? t('config.panel.judgeConfiguredHint')
+                  : t('config.panel.judgeDefaultHint')}
+              </p>
+              <div className="config-form-grid">
+                <label>
+                  {t('config.panel.provider')}
+                  <input
+                    value={drafts.judge.provider}
+                    disabled={saving === 'judge'}
+                    onChange={(event) =>
+                      setDrafts({
+                        ...drafts,
+                        judge: { ...drafts.judge, provider: event.target.value },
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  {t('config.panel.endpoint')}
+                  <input
+                    value={drafts.judge.endpoint}
+                    disabled={saving === 'judge'}
+                    onChange={(event) =>
+                      setDrafts({
+                        ...drafts,
+                        judge: { ...drafts.judge, endpoint: event.target.value },
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  {t('config.panel.timeoutMs')}
+                  <input
+                    inputMode="numeric"
+                    value={drafts.judge.timeoutMs}
+                    disabled={saving === 'judge'}
+                    onChange={(event) =>
+                      setDrafts({
+                        ...drafts,
+                        judge: { ...drafts.judge, timeoutMs: event.target.value },
+                      })
+                    }
+                  />
+                </label>
+                <label className="checkbox-row config-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={drafts.judge.fallbackOnError}
+                    disabled={saving === 'judge'}
+                    onChange={(event) =>
+                      setDrafts({
+                        ...drafts,
+                        judge: { ...drafts.judge, fallbackOnError: event.target.checked },
+                      })
+                    }
+                  />
+                  {t('config.panel.continueOnJudgeError')}
+                </label>
+              </div>
+              <div className="config-entry-list">
+                {drafts.judge.points.map((point) => (
+                  <div className="config-point-row" key={point.id}>
+                    <label>
+                      {getJudgePointLabels()[point.id] ?? point.id}
+                      <input className="readonly-input" value={point.id} readOnly />
+                    </label>
+                    <label>
+                      {t('config.panel.mode')}
+                      <select
+                        value={point.mode}
+                        disabled={saving === 'judge'}
+                        onChange={(event) =>
+                          setDrafts({
+                            ...drafts,
+                            judge: {
+                              ...drafts.judge,
+                              points: drafts.judge.points.map((item) =>
+                                item.id === point.id ? { ...item, mode: event.target.value } : item,
+                              ),
+                            },
+                          })
+                        }
                       >
-                        {saving === entry.key ? t('config.panel.saving') : t('config.panel.save')}
-                      </button>
+                        {getJudgeModes().map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {KNOWN_JUDGE_POINTS.has(point.id) ? (
+                      <span />
+                    ) : (
                       <button
                         type="button"
                         className="icon-btn"
-                        aria-label={t('config.panel.removeItem', { name: entry.key })}
-                        disabled={entry.fromEnv || saving === `remove:${entry.key}`}
-                        onClick={() => void removeEntry(entry.key)}
+                        aria-label={t('config.panel.removeItem', { name: point.id })}
+                        onClick={() =>
+                          setDrafts({
+                            ...drafts,
+                            judge: {
+                              ...drafts.judge,
+                              points: drafts.judge.points.filter((item) => item.id !== point.id),
+                            },
+                          })
+                        }
                       >
                         <Trash2 size={16} />
                       </button>
-                    </div>
+                    )}
                   </div>
                 ))}
               </div>
-            )}
-            <div className="config-add-row">
-              <label>
-                {t('config.panel.name')}
-                <input
-                  value={newKey}
-                  placeholder={t('config.stats.ollamaHostPlaceholder')}
-                  onChange={(event) => setNewKey(event.target.value)}
-                />
-              </label>
-              <label>
-                {t('config.panel.value')}
-                <input
-                  value={newValue}
-                  placeholder="http://127.0.0.1:11434"
-                  onChange={(event) => setNewValue(event.target.value)}
-                />
-              </label>
-              <div className="config-entry-actions">
+              <div className="config-add-row">
+                <label>
+                  {t('config.panel.decisionPoint')}
+                  <input
+                    value={newPointId}
+                    placeholder="custom.point"
+                    onChange={(event) => setNewPointId(event.target.value)}
+                  />
+                </label>
+                <div className="config-entry-actions">
+                  <button type="button" className="secondary" onClick={addJudgePoint}>
+                    {t('config.panel.addPoint')}
+                  </button>
+                </div>
+              </div>
+              <div className="settings-actions-row">
                 <button
                   type="button"
-                  className="secondary"
-                  disabled={saving === 'add'}
-                  onClick={() => void addEntry()}
+                  className="btn-primary"
+                  disabled={saving === 'judge'}
+                  onClick={() => void saveJudge()}
                 >
-                  {saving === 'add' ? t('config.panel.adding') : t('config.panel.addSetting')}
+                  {saving === 'judge' ? t('config.panel.saving') : t('config.panel.saveJudge')}
                 </button>
+                {doc.judge.configured && (
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={saving === 'judge-remove'}
+                    onClick={() => void removeJudge()}
+                  >
+                    {saving === 'judge-remove'
+                      ? t('config.panel.removing')
+                      : t('config.panel.removeJudge')}
+                  </button>
+                )}
               </div>
-            </div>
-          </section>
-        </>
-      ) : null}
-    </div>
-  )
-}
+            </section>
+
+            <section
+              id="settings-other"
+              data-settings-section="settings-other"
+              className="config-section"
+            >
+              <h4>{t('config.panel.otherSettings')}</h4>
+              <p className="form-hint">{t('config.panel.scalarSettingsHint')}</p>
+              {doc.entries.length === 0 ? (
+                <p className="muted">{t('config.panel.noExtraSettings')}</p>
+              ) : (
+                <div className="config-entry-list">
+                  {doc.entries.map((entry) => (
+                    <div className="config-entry-row" key={entry.key}>
+                      <label>
+                        {configLabel(entry.key)}
+                        {entry.fromEnv && (
+                          <span className="config-env-note">{t('config.panel.fromEnvironment')}</span>
+                        )}
+                        <input className="readonly-input" value={entry.key} readOnly />
+                      </label>
+                      {typeof entry.value === 'boolean' ? (
+                        <label>
+                          {t('config.panel.value')}
+                          <select
+                            value={drafts.entries[entry.key] ?? formatScalar(entry.value)}
+                            disabled={entry.fromEnv || saving === entry.key}
+                            onChange={(event) =>
+                              setDrafts({
+                                ...drafts,
+                                entries: { ...drafts.entries, [entry.key]: event.target.value },
+                              })
+                            }
+                          >
+                            <option value="true">true</option>
+                            <option value="false">false</option>
+                          </select>
+                        </label>
+                      ) : (
+                        <label>
+                          {t('config.panel.value')}
+                          <input
+                            value={drafts.entries[entry.key] ?? ''}
+                            disabled={entry.fromEnv || saving === entry.key}
+                            onChange={(event) =>
+                              setDrafts({
+                                ...drafts,
+                                entries: { ...drafts.entries, [entry.key]: event.target.value },
+                              })
+                            }
+                          />
+                        </label>
+                      )}
+                      <div className="config-entry-actions">
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={entry.fromEnv || saving === entry.key}
+                          onClick={() => void saveEntry(entry.key)}
+                        >
+                          {saving === entry.key ? t('config.panel.saving') : t('config.panel.save')}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={t('config.panel.removeItem', { name: entry.key })}
+                          disabled={entry.fromEnv || saving === `remove:${entry.key}`}
+                          onClick={() => void removeEntry(entry.key)}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="config-add-row">
+                <label>
+                  {t('config.panel.name')}
+                  <input
+                    value={newKey}
+                    placeholder={t('config.stats.ollamaHostPlaceholder')}
+                    onChange={(event) => setNewKey(event.target.value)}
+                  />
+                </label>
+                <label>
+                  {t('config.panel.value')}
+                  <input
+                    value={newValue}
+                    placeholder="http://127.0.0.1:11434"
+                    onChange={(event) => setNewValue(event.target.value)}
+                  />
+                </label>
+                <div className="config-entry-actions">
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={saving === 'add'}
+                    onClick={() => void addEntry()}
+                  >
+                    {saving === 'add' ? t('config.panel.adding') : t('config.panel.addSetting')}
+                  </button>
+                </div>
+              </div>
+            </section>
+          </>
+        ) : null}
+      </div>
+    )
+  }

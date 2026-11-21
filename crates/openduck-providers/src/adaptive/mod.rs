@@ -173,6 +173,8 @@ impl AdaptiveProvider {
             config_version: guard.config_version,
             regular_model: Some(self.regular.model_config.model_name.clone()),
             economy_model: Some(self.economy.model_config.model_name.clone()),
+            quota_summary: None,
+            current_weights: None,
         }
     }
 

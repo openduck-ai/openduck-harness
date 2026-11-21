@@ -365,7 +365,7 @@ pub type MessageStream = Pin<
     Box<dyn Stream<Item = Result<(Option<Message>, Option<ProviderUsage>), ProviderError>> + Send>,
 >;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProviderRoutingStatus {
     pub mode: String,
     pub primary_model: String,
@@ -381,6 +381,12 @@ pub struct ProviderRoutingStatus {
     /// Model the adaptive router would have used on the economy tier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub economy_model: Option<String>,
+    /// Latest quota summary per backend (e.g., "ark: weekly 13.3% / monthly 6.7%, nvidia: 12/40 rpm").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_summary: Option<String>,
+    /// Current dynamic routing weights per backend (e.g., {"ark": 0.85, "nvidia": 0.15}).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_weights: Option<HashMap<String, f64>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

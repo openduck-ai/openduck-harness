@@ -1416,3 +1416,49 @@ export interface ModelUsageLine {
   /** `provider` for a billed call, `tui` for a tui_agent session. */
   source?: string | null
 }
+
+export interface QuotaRouterWindow {
+  name: string
+  usedRatio: number
+  used?: number | null
+  limit?: number | null
+  unit: string
+  resetAt?: string | null
+  windowSecs?: number | null
+}
+
+export interface QuotaRouterSnapshot {
+  providerId: string
+  planStatus?: string | null
+  health: string
+  stale: boolean
+  fetchedAt: string
+  staleAfterSecs: number
+  rawSummary?: string | null
+  windows: QuotaRouterWindow[]
+}
+
+export interface QuotaRouterRateLimit {
+  currentRpm: number
+  rpmLimit: number
+  softRpm: number
+  hardRpm: number
+}
+
+export interface QuotaRouterStatus {
+  enabled: boolean
+  mode: string
+  primaryId: string
+  primaryModel: string
+  secondaryId: string
+  secondaryModel: string
+  primaryPressure: number
+  primaryExhausted: boolean
+  primaryWeight: number
+  secondaryWeight: number
+  reason: string
+  stateFile: string
+  primarySnapshot?: QuotaRouterSnapshot | null
+  secondaryRateLimit: QuotaRouterRateLimit
+  refreshError?: string | null
+}

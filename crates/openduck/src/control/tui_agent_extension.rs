@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{anyhow, Result};
 use openduck_harness::runtime::HarnessToolExtension;
 use openduck_harness::types::{ToolCallRequest, ToolCallResponse, ToolDefinition};
 use openduck_mcp::tui_session::usage::TuiTokenUsage;
@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::control::tui_management::{
-    DEFAULT_QUOTA_STALE_AFTER_SECONDS, QuotaSnapshotRecord, TuiManagementService,
+    QuotaSnapshotRecord, TuiManagementService, DEFAULT_QUOTA_STALE_AFTER_SECONDS,
 };
 use chrono::{DateTime, Utc};
 
@@ -933,11 +933,9 @@ mod quota_gate_tests {
 
         let r = record(Some(now + chrono::Duration::hours(1)), true);
         let g = gate(false, Some(r.clone()), Some(r));
-        assert!(
-            enforce_quota_admission(&g, "grok", false, now)
-                .await
-                .is_err()
-        );
+        assert!(enforce_quota_admission(&g, "grok", false, now)
+            .await
+            .is_err());
         assert_eq!(*g.refreshed.lock().unwrap(), 1);
     }
 
@@ -968,10 +966,8 @@ mod quota_gate_tests {
         let mut r = record(Some(now + chrono::Duration::hours(1)), true);
         r.observed_at = (now - chrono::Duration::seconds(30)).to_rfc3339();
         let g = gate(true, Some(r.clone()), Some(r));
-        assert!(
-            enforce_quota_admission(&g, "grok", true, now)
-                .await
-                .is_err()
-        );
+        assert!(enforce_quota_admission(&g, "grok", true, now)
+            .await
+            .is_err());
     }
 }

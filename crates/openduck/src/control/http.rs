@@ -1895,6 +1895,14 @@ async fn update_tui_agent_proxies(
         .map_err(config_error)
 }
 
+async fn get_quota_router_status() -> Json<app_config::QuotaRouterStatusResponse> {
+    Json(app_config::get_quota_router_status(crate::config::Config::global(), None).await)
+}
+
+async fn refresh_quota_router_status() -> Json<app_config::QuotaRouterStatusResponse> {
+    Json(app_config::refresh_quota_router_status(crate::config::Config::global()).await)
+}
+
 pub fn routes(server: Arc<crate::acp::server_factory::AcpServer>) -> Router {
     let tui_data_dir = server.data_dir().to_path_buf();
     tokio::spawn(async move {
@@ -1944,6 +1952,14 @@ pub fn routes(server: Arc<crate::acp::server_factory::AcpServer>) -> Router {
         .route(
             "/api/v1/config/judge",
             put(update_judge_config).delete(remove_judge_config),
+        )
+        .route(
+            "/api/v1/config/quota-router/status",
+            get(get_quota_router_status),
+        )
+        .route(
+            "/api/v1/config/quota-router/refresh",
+            post(refresh_quota_router_status),
         )
         .route(
             "/api/v1/project-roots",

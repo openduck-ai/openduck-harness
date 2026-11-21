@@ -2638,6 +2638,308 @@ fn first_present_flag(keys: &[&str]) -> Option<bool> {
     None
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaRouterWindowDto {
+    pub name: String,
+    pub used_ratio: f64,
+    pub used: Option<f64>,
+    pub limit: Option<f64>,
+    pub unit: String,
+    pub reset_at: Option<String>,
+    pub window_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaRouterSnapshotDto {
+    pub provider_id: String,
+    pub plan_status: Option<String>,
+    pub health: String,
+    pub stale: bool,
+    pub fetched_at: String,
+    pub stale_after_secs: u64,
+    pub raw_summary: Option<String>,
+    pub windows: Vec<QuotaRouterWindowDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaRouterRateLimitDto {
+    pub current_rpm: usize,
+    pub rpm_limit: u32,
+    pub soft_rpm: u32,
+    pub hard_rpm: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaRouterStatusResponse {
+    pub enabled: bool,
+    pub mode: String,
+    pub primary_id: String,
+    pub primary_model: String,
+    pub secondary_id: String,
+    pub secondary_model: String,
+    pub primary_pressure: f64,
+    pub primary_exhausted: bool,
+    pub primary_weight: f64,
+    pub secondary_weight: f64,
+    pub reason: String,
+    pub state_file: String,
+    pub primary_snapshot: Option<QuotaRouterSnapshotDto>,
+    pub secondary_rate_limit: QuotaRouterRateLimitDto,
+    pub refresh_error: Option<String>,
+}
+
+fn config_param_or_default(config: &Config, key: &str, default: &str) -> String {
+    config
+        .get_param::<String>(key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
+fn build_quota_router_runtime_settings(
+    config: &Config,
+) -> (
+    String,
+    String,
+    String,
+    String,
+    openduck_providers::quota_router::QuotaRoutingConfig,
+    openduck_providers::quota::StoreConfig,
+    u32,
+    u32,
+    u32,
+) {
+    use openduck_providers::quota::StoreConfig;
+    use openduck_providers::quota_router::{QuotaRouterMode, QuotaRoutingConfig};
+    use std::str::FromStr;
+
+    let primary_id = config_param_or_default(config, "QUOTA_ROUTER_PRIMARY_PROVIDER", "ark");
+    let primary_model =
+        config_param_or_default(config, "QUOTA_ROUTER_PRIMARY_MODEL", "doubao-seed-2.0-code");
+    let secondary_id = config_param_or_default(config, "QUOTA_ROUTER_SECONDARY_PROVIDER", "nvidia");
+    let secondary_model =
+        config_param_or_default(config, "QUOTA_ROUTER_SECONDARY_MODEL", "z-ai/glm-4.7");
+
+    let mut routing_config = QuotaRoutingConfig::default();
+    if let Ok(mode_str) = config.get_param::<String>("QUOTA_ROUTER_MODE") {
+        if let Ok(parsed) = QuotaRouterMode::from_str(mode_str.trim()) {
+            routing_config.mode = parsed;
+        }
+    }
+    if let Ok(v) = config.get_param::<String>("QUOTA_ROUTER_SOFT_PRESSURE") {
+        if let Ok(p) = v.trim().parse::<f64>() {
+            routing_config.soft_pressure = p;
+        }
+    }
+    if let Ok(v) = config.get_param::<String>("QUOTA_ROUTER_TIGHT_PRESSURE") {
+        if let Ok(p) = v.trim().parse::<f64>() {
+            routing_config.tight_pressure = p;
+        }
+    }
+    if let Ok(v) = config.get_param::<String>("QUOTA_ROUTER_EXHAUST_PRESSURE") {
+        if let Ok(p) = v.trim().parse::<f64>() {
+            routing_config.exhaust_pressure = p;
+        }
+    }
+
+    let rpm_limit = config_param_or_default(config, "QUOTA_ROUTER_SECONDARY_RPM", "40")
+        .parse::<u32>()
+        .unwrap_or(40);
+    let soft_rpm = config_param_or_default(config, "QUOTA_ROUTER_SECONDARY_SOFT_RPM", "34")
+        .parse::<u32>()
+        .unwrap_or(34);
+    let hard_rpm = config_param_or_default(config, "QUOTA_ROUTER_SECONDARY_HARD_RPM", "38")
+        .parse::<u32>()
+        .unwrap_or(38);
+
+    let mut store_cfg = StoreConfig::default();
+    if let Ok(path) = config.get_param::<String>("QUOTA_ROUTER_STATE_FILE") {
+        if !path.trim().is_empty() {
+            store_cfg.cache_path = std::path::PathBuf::from(path.trim());
+        }
+    }
+
+    (
+        primary_id,
+        primary_model,
+        secondary_id,
+        secondary_model,
+        routing_config,
+        store_cfg,
+        rpm_limit,
+        soft_rpm,
+        hard_rpm,
+    )
+}
+
+pub async fn get_quota_router_status(
+    config: &Config,
+    refresh_error: Option<String>,
+) -> QuotaRouterStatusResponse {
+    use chrono::Utc;
+    use openduck_providers::quota::{LocalRateLimiter, QuotaStateStore, RateLimitConfig};
+    use openduck_providers::quota_router::{QuotaRoutingPolicy, TaskTier};
+    use std::time::Duration;
+
+    let map = crate::config::providers::get_providers_map(config);
+    let enabled = map.get("quota_router").is_some_and(|entry| entry.enabled);
+
+    let (
+        primary_id,
+        primary_model,
+        secondary_id,
+        secondary_model,
+        routing_config,
+        store_cfg,
+        rpm_limit,
+        soft_rpm,
+        hard_rpm,
+    ) = build_quota_router_runtime_settings(config);
+
+    let state_file = store_cfg.cache_path.display().to_string();
+    let store = QuotaStateStore::with_config(store_cfg.clone());
+    let _ = store.load_from_disk().await;
+    let snapshot_state = store.snapshot().await;
+
+    let rl_persist_path = store_cfg
+        .cache_path
+        .parent()
+        .map(|p| p.join("quota_ratelimit.json"));
+    let rate_limiter = LocalRateLimiter::new(
+        RateLimitConfig::with_thresholds(rpm_limit, soft_rpm, hard_rpm, Duration::from_secs(60)),
+        rl_persist_path,
+    );
+    let _ = rate_limiter.load_from_disk().await;
+    let current_rpm = rate_limiter.current_count().await;
+
+    let policy = QuotaRoutingPolicy::new(
+        routing_config.clone(),
+        primary_id.clone(),
+        secondary_id.clone(),
+    );
+    let decision = policy.decide(&snapshot_state, TaskTier::MainLoop, false);
+
+    let now = Utc::now();
+    let primary_snapshot =
+        snapshot_state
+            .providers
+            .get(&primary_id)
+            .map(|snap| QuotaRouterSnapshotDto {
+                provider_id: snap.provider_id.clone(),
+                plan_status: snap.plan_status.clone(),
+                health: serde_json::to_value(snap.health)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| "unknown".to_string()),
+                stale: snap.is_stale(now),
+                fetched_at: snap.fetched_at.to_rfc3339(),
+                stale_after_secs: snap.stale_after_secs,
+                raw_summary: snap.raw_summary.clone(),
+                windows: snap
+                    .windows
+                    .iter()
+                    .map(|w| QuotaRouterWindowDto {
+                        name: w.name.clone(),
+                        used_ratio: w.used_ratio,
+                        used: w.used,
+                        limit: w.limit,
+                        unit: serde_json::to_value(w.unit)
+                            .ok()
+                            .and_then(|v| v.as_str().map(str::to_string))
+                            .unwrap_or_else(|| "percent".to_string()),
+                        reset_at: w.reset_at.map(|dt| dt.to_rfc3339()),
+                        window_secs: w.window_secs,
+                    })
+                    .collect(),
+            });
+
+    QuotaRouterStatusResponse {
+        enabled,
+        mode: routing_config.mode.as_str(),
+        primary_id,
+        primary_model,
+        secondary_id,
+        secondary_model,
+        primary_pressure: decision.primary_pressure,
+        primary_exhausted: decision.primary_exhausted,
+        primary_weight: decision.primary_weight,
+        secondary_weight: decision.secondary_weight,
+        reason: decision.reason,
+        state_file,
+        primary_snapshot,
+        secondary_rate_limit: QuotaRouterRateLimitDto {
+            current_rpm,
+            rpm_limit,
+            soft_rpm,
+            hard_rpm,
+        },
+        refresh_error,
+    }
+}
+
+pub async fn refresh_quota_router_status(config: &Config) -> QuotaRouterStatusResponse {
+    use openduck_providers::quota::{
+        ProbeConfigEntry, ProbeType, QuotaProbeRegistry, QuotaStateStore,
+    };
+    use std::str::FromStr;
+
+    let (primary_id, _, _, _, _, store_cfg, _, _, _) = build_quota_router_runtime_settings(config);
+    let store = QuotaStateStore::with_config(store_cfg);
+    let _ = store.load_from_disk().await;
+
+    let registry = QuotaProbeRegistry::new();
+    let probe_type_str = config_param_or_default(config, "QUOTA_ROUTER_PRIMARY_PROBE_TYPE", "ark");
+    let mut refresh_error: Option<String> = None;
+
+    if let Ok(probe_type) = ProbeType::from_str(&probe_type_str) {
+        let mut probe_cfg = serde_json::json!({
+            "access_key": config.get_secret::<String>("VOLC_ACCESSKEY").unwrap_or_default(),
+            "secret_key": config.get_secret::<String>("VOLC_SECRETKEY").unwrap_or_default(),
+        });
+        if let Ok(endpoint) = config.get_param::<String>("QUOTA_ROUTER_PRIMARY_PROBE_ENDPOINT") {
+            if !endpoint.trim().is_empty() {
+                probe_cfg["base_url"] = serde_json::Value::String(endpoint);
+            }
+        }
+        if let Err(err) = registry
+            .register_from_config(ProbeConfigEntry {
+                provider_id: primary_id.clone(),
+                probe_type,
+                config: probe_cfg,
+            })
+            .await
+        {
+            refresh_error = Some(err.to_string());
+        }
+    }
+    registry.discover_and_register_plugins(None).await;
+
+    if refresh_error.is_none() {
+        if let Some(probe) = registry.get_probe(&primary_id).await {
+            match probe.fetch_quota().await {
+                Ok(snap) => {
+                    store.update_quota(snap).await;
+                    if let Err(err) = store.persist_now().await {
+                        refresh_error = Some(format!("Failed to persist quota snapshot: {err}"));
+                    }
+                }
+                Err(err) => {
+                    refresh_error = Some(err.to_string());
+                }
+            }
+        } else {
+            refresh_error = Some(format!("No quota probe configured for '{primary_id}'"));
+        }
+    }
+
+    get_quota_router_status(config, refresh_error).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3637,5 +3939,70 @@ providers:
             ]
         });
         assert!(update_proxies_config(&fixture.config, dup_id).is_err());
+    }
+
+    #[tokio::test]
+    async fn quota_router_status_reads_persisted_snapshot_and_config() {
+        use chrono::Utc;
+        use openduck_providers::quota::{
+            QuotaHealth, QuotaSnapshot, QuotaSource, QuotaStateStore, QuotaUnit, QuotaWindow,
+            StoreConfig,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let state_file = dir.path().join("quota_state.json");
+        let store = QuotaStateStore::with_config(StoreConfig {
+            cache_path: state_file.clone(),
+            ..Default::default()
+        });
+        store
+            .update_quota(QuotaSnapshot {
+                provider_id: "ark".to_string(),
+                plan_status: Some("Running".to_string()),
+                health: QuotaHealth::Tight,
+                windows: vec![QuotaWindow {
+                    name: "weekly".to_string(),
+                    used_ratio: 0.65,
+                    used: Some(65.0),
+                    limit: Some(100.0),
+                    unit: QuotaUnit::Percent,
+                    reset_at: None,
+                    window_secs: Some(604_800),
+                }],
+                fetched_at: Utc::now(),
+                stale_after_secs: 600,
+                source: QuotaSource::RemotePoll,
+                raw_summary: Some("weekly 65.0%".to_string()),
+            })
+            .await;
+        store.persist_now().await.unwrap();
+
+        let fixture = fixture_with("");
+        fixture
+            .config
+            .set_param(
+                "QUOTA_ROUTER_STATE_FILE",
+                state_file.to_string_lossy().to_string(),
+            )
+            .unwrap();
+        fixture
+            .config
+            .set_param("QUOTA_ROUTER_PRIMARY_PROVIDER", "ark")
+            .unwrap();
+        fixture
+            .config
+            .set_param("QUOTA_ROUTER_SECONDARY_PROVIDER", "nvidia")
+            .unwrap();
+
+        let status = get_quota_router_status(&fixture.config, None).await;
+        assert_eq!(status.primary_id, "ark");
+        assert_eq!(status.secondary_id, "nvidia");
+        assert!((status.primary_pressure - 0.65).abs() < 1e-6);
+        assert!(status.primary_weight < 1.0 && status.primary_weight > 0.4);
+        assert!((status.primary_weight + status.secondary_weight - 1.0).abs() < 1e-6);
+        let snap = status.primary_snapshot.expect("expected snapshot");
+        assert_eq!(snap.health, "tight");
+        assert_eq!(snap.windows.len(), 1);
+        assert_eq!(snap.windows[0].name, "weekly");
     }
 }

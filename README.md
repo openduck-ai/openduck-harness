@@ -42,6 +42,7 @@ The CLI binary is `openduck` (legacy aliases `goose` and `duck` still work). Wor
 - **Task Continuation & Subtask Resume**: Resume, re-run, or branch follow-up executions directly from task history and replay cassettes with preserved context, subtask outcome tracking, failure reason handling, and live visual status tags in trajectory logs.
 - **Enhanced Context Compaction, Fact Carry-Forward & Anti-Stagnation**: Compacted summaries, notices, and repetition warnings are forwarded directly into the provider context (`[HARNESS CONTEXT]`). `ExtractedContextFacts` accumulates and deduplicates explored files, tool observations, errors, and advisor findings across successive compactions. Expanded default message budget to 300 messages while preserving tool pairs and visible assistant text. `RepetitiveCallDetector` injects non-blocking warnings when repetitive tool loops occur, resetting on mutations, alongside periodic 15-turn unchanged-notes reminders.
 - **Provider Telemetry, Adaptive Routing & Mid-Turn Switching**: Track token consumption (prompt/completion/cached), request latencies, time to first token (TTFT), network phase timings, volume, and estimated costs across harness task executions, backed by a **Provider Circuit Breaker** with automatic adaptive failover. The `adaptive` provider (`auto`, `regular`, `economy` modes) automatically routes between regular and economy models based on off-peak windows and observed first-token latency with periodic probing, while `AgentRoutingHandle` enables live mid-turn model and provider switching (taking effect on the next inference request) across both the legacy loop and `OPENDUCK_STATE_MACHINE=1`. Per-call `routing_tier` and resolved model (`last_actual_candidate`) are propagated through `ProviderUsage` into `TaskProviderStats` and `EvaluationReport` (`by_model` keyed by `adaptive_tier`).
+- **Cost & Quality Receipts & Pricing Registry**: Automatically generate a `CostQualityReceipt` settlement report for every completed harness run—capturing per-model token usage (including `tui_agent` session logs for Codex, Grok, and Agy), role-attributed costs (`scheduler`, `design`, `coding`, `review`), single-flagship baseline savings (`gpt-5-pro`), adaptive economy-tier savings, test pass rates, modified file/diff stats, commit counts, and duration. When provider usage omits a cost, `public_prices` resolves rates from the canonical pricing registry and a 7-day cached LiteLLM price list (disable network refresh with `OPENDUCK_SKIP_PUBLIC_PRICE_LOOKUP`). Includes terminal receipt rendering on live runs and `openduck harness backfill-receipts` to retrofit historical runs.
 - **Memory Gating & Jemalloc Heap Profiling**: In-process memory monitoring, logging, and pre-execution memory gates to prevent out-of-memory (OOM) failures under heavy loads. Optional `jemalloc-prof` heap sampling in `openduck serve` via `SIGUSR2` profile dumps.
 - **Automated Verifiers & Safety Controls**: Built-in `CommandVerifier` (test runner output), `DiffVerifier` (git patch diff against expected golden state), and `ExpectedOutputVerifier` (subtask output validation), along with configurable `max_turns` limits (`OPENDUCK_MAX_TURNS`), anti-stagnation guards, and graceful handling of malformed tool calls.
 
@@ -70,6 +71,7 @@ The CLI binary is `openduck` (legacy aliases `goose` and `duck` still work). Wor
 ### 🔌 5. Broad Model Context & Protocol Ecosystem
 - **15+ LLM Providers & Reasoning Models**: Anthropic, OpenAI, Google Gemini (with thought signature extraction), Ollama (local models), OpenRouter, Azure Foundry, AWS Bedrock, Databricks, Snowflake, and Qwen (with reasoning effort mapping for Qwen 3.8 Flash, QwQ, and thinking variants).
 - **Decoupled Provider & Model Selection & Adaptive Routing**: Independent role model resolution (`active_model`, `secondary_provider_model`) decoupled from provider definitions, with a precedence hierarchy allowing major and secondary roles to share the same provider with independent models (V2 configuration API `selectionVersion: 2`). The `adaptive` provider (`auto`, `regular`, `economy` modes) routes between regular and economy models using off-peak windows, observed TTFT latency, and periodic probing, while `AgentRoutingHandle` supports live mid-turn switching on the next inference request.
+- **Quota-Aware Provider Routing (`quota_router`)**: Smoothly blends a quota-constrained primary provider (e.g. Volcengine Ark) with a rate-limited secondary provider (e.g. NVIDIA NIM) via `QuotaRouterProvider` and `QuotaRoutingPolicy`. Uses zero-I/O hot-path reads from `QuotaStateStore`, four-band Smooth Weighted Round-Robin (WRR), time-window burn-rate pacing, task-importance tiering (`Auxiliary` vs. `MainLoop`), a disk-persisted sliding-window `LocalRateLimiter`, 429 cooldowns with pre-first-token fallback, and background `QuotaMonitorService` polling with built-in probes (`ArkQuotaProbe`, `RateLimitProbe`) plus extensible JSON-over-stdio `CommandQuotaProbe` plugins.
 - **Global Outbound HTTP & SOCKS Proxy Support**: Connect providers and MCP servers through HTTP or SOCKS5 proxies configured via declarative files (`config.yaml`), environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`), or the Web Hub UI, complete with credential redaction, built-in network health monitoring, and endpoint reachability diagnostics.
 - **Model Context Protocol (MCP)**: Native support for 70+ community MCP extensions plus built-in extensions:
   - `tui_agent` / `tui_session`: Persistent interactive coding agent TUI & tmux driver (`agy`, `grok`, `codex`, `claude`, `custom`) with bracketed paste, idle prompt detection (including bordered and unbordered composers), spinner vs braille art classification, interactive modal/keystroke answering, wait-based `tui_agent_read` (`wait_secs`, unchanged screen suppression, `stallHint`), bounded 10s prompt submission with busy-session rejection, lossless side-channel transcript correlation, live human attachment, dynamic CLI model discovery, model-scoped quota tracking and admission gating, and native `AgentHarness` tool integration.
@@ -88,7 +90,7 @@ The CLI binary is `openduck` (legacy aliases `goose` and `duck` still work). Wor
   - **Inline Autosaving Task Creator**: Collapsible, autosaving draft editor per project with local draft persistence and discard controls.
   - **PDF Trajectory & Conclusion Export**: Download, print, or preview full task trajectories and conclusions as styled PDFs with CJK font support (STSong-Light).
   - **Deep-Linking & History Navigation**: URL query parameter synchronization for task history, agent logs, file previews, and split-view states.
-  - **Settings Section Navigation & Adaptive Routing**: Localized sidebar navigation with smooth scroll tracking in Server Settings, including Adaptive Routing configuration (`auto`/`regular`/`economy` modes, off-peak windows) and live routing labels in the model picker.
+  - **Settings Section Navigation, Adaptive & Quota-Aware Routing**: Localized sidebar navigation with smooth scroll tracking in Server Settings, including Adaptive Routing (`auto`/`regular`/`economy` modes, off-peak windows), Quota-Aware Provider Routing (`quota_router` primary/secondary backends, pressure thresholds, RPM limits, and probe settings), and live routing labels in the model picker.
   - **Multi-Repository Git & Project Workspaces**: Discovers nested Git repositories, `.gitmodules` submodules (including nested submodules inside symlinked worktrees), symlinked repositories, and worktrees within project directories, alongside project-level custom repository registration, a repository selector dropdown, repo-scoped status/diff/staging/commit workflows, ahead/behind upstream commit counters, toolbar and row-level remote actions (pull, push, and subrepo commit) with conflict protection, commit graph, and commit generator.
 - **OpenDuck Desktop (`ui/desktop`)**: Native Electron desktop application for macOS, Windows, and Linux.
 - **OpenDuck Mobile PWA (`ui/mobile`)**: Mobile web client for steering agents and approving permissions on the go.
@@ -126,6 +128,7 @@ The CLI binary is `openduck` (legacy aliases `goose` and `duck` still work). Wor
 |   ├── Pluggable Tool Extensions (`HarnessToolExtension`: TuiAgent, ProjectTasks)  |
 |   ├── Task Drafting, Inline Autosaving Creator & Evaluation Engine (`EvalRunner`) |
 |   ├── Task Continuations, Subtask Resume & Trajectory Status Tracking             |
+|   ├── Cost & Quality Receipts (`CostQualityReceipt`, `public_prices`)             |
 |   ├── Provider Telemetry, Routing Tiers & Trajectory Metrics (Tokens, TTFT)       |
 |   └── Deterministic Record & Replay Layer (`Cassette`, `MockProvider`)            |
 +-----------------------------------------------------------------------------------+
@@ -137,6 +140,7 @@ The CLI binary is `openduck` (legacy aliases `goose` and `duck` still work). Wor
 |  [ Tool & Extensibility Layer ]                                                   |
 |   ├── Model Context Protocol (MCP) Servers (tui_session, agy, dev, browser, etc.) |
 |   ├── Dynamic CLI Model Discovery & Live Catalog Switching (Codex, Grok, Claude)  |
+|   ├── Quota-Aware Routing (`QuotaRouterProvider`, `QuotaMonitorService`, Plugins) |
 |   └── 15+ LLM Providers (OpenAI, Anthropic, Gemini, Ollama, Qwen, Azure, Proxies) |
 +-----------------------------------------------------------------------------------+
 ```
@@ -297,6 +301,10 @@ openduck harness run --prompt "Refactor error handling in git module" --worktree
 
 # 4. Deterministically replay a recorded cassette offline (no API costs)
 openduck harness replay --cassette cassettes/auth_fix.json
+
+# 5. Backfill cost & quality receipts for historical persisted runs
+openduck harness backfill-receipts --dry-run
+openduck harness backfill-receipts
 ```
 
 ### Cron Task Scheduling
@@ -323,8 +331,8 @@ The Web Hub is an enterprise agent management dashboard that connects to `opendu
 - **Unified TUI Agents Dashboard (`/tui-agents`)**: Manage coding agent profiles (`agy`, `claude`, `codex`, `grok`, `custom`), account credential bindings, quota pools, active sessions, and operation audit history. Includes dynamic CLI model discovery ("Discover Models from CLI"), dual-mode model picker (fuzzy-search catalog selector vs. custom model freeform input), and model-scoped quota status badges with availability/stall hints and manual reset controls.
 - **Interactive Project Terminal & TUI Sessions**: Launch, monitor, attach to persistent `tmux`-backed coding agent sessions, and switch active models dynamically via fuzzy search.
 - **Provider Stats & Network Timing Dashboard**: Real-time telemetry monitoring for token consumption, latency, TTFT, network phase timings, request volume, and costs across providers, models, and adaptive routing tiers (`adaptive_tier` badges).
-- **Paginated Trajectory & Coding-Agent Transcript View**: Server-side paginated trajectory viewer (`TaskTrajectoryViewer`) and `AgentLogTranscript` with configurable page sizes, collapsible reasoning/thinking blocks, adaptive routing tier badges, parsed TUI session state cards, and live status indicators.
-- **PDF Trajectory & Conclusion Export**: Export complete execution trajectories and conclusion cards to PDF with STSong-Light UTF-16BE CJK font support for direct download, printing, or preview.
+- **Paginated Trajectory & Coding-Agent Transcript View**: Server-side paginated trajectory viewer (`TaskTrajectoryViewer`) and `AgentLogTranscript` with configurable page sizes, collapsible reasoning/thinking blocks, adaptive routing tier badges, parsed TUI session state cards, live status indicators, and an integrated `ReceiptBanner` / `ReceiptDashboard` displaying cost, flagship & economy savings, role breakdown, and quality metrics with one-click Markdown copy and shareable receipt card export.
+- **PDF Trajectory & Conclusion Export**: Export complete execution trajectories, cost & quality receipts, and conclusion cards to PDF with STSong-Light UTF-16BE CJK font support for direct download, printing, or preview.
 - **In-Browser Configuration & Network Diagnostics**: Inspect and edit OpenDuck settings, decoupled provider/role models, adaptive model routing (`auto`/`regular`/`economy` modes and off-peak windows), and proxies directly from the browser (`ServerSettings` & `NetworkStatusPanel`) with localized section navigation, active environment override indicators, and live connectivity diagnostics.
 - **URL Navigation & Deep-Linking**: State synchronized with URL query parameters (`page`, `project`, `tab`, `split`) with full browser history support for task history, agent logs, and file previews.
 - **Chat & Session Manager**: Stream live ACP responses with tool approvals, chat drawer for project tasks, and dynamic provider/model switching.
@@ -383,7 +391,7 @@ OpenDuck stores configuration under standard XDG directories:
 - **Data & Sessions**: `~/.local/share/openduck/` (legacy fallback: `~/.local/share/goose/`)
 - **State & Run**: `~/.local/state/openduck/` (legacy fallback: `~/.local/state/goose/`)
 
-For a detailed breakdown of all configuration files in `~/.config/openduck/` (including `config.yaml`, `secrets.yaml`, `notifications.yaml`, `permission.yaml`, global `proxy`, and custom providers), see the [Configuration Files Guide](documentation/docs/guides/config-files.md). For running and scheduling tasks, see the [Running Tasks Guide](documentation/docs/guides/running-tasks.md). For isolated Git worktree task execution, see the [Git Worktree Task Runner Guide](documentation/docs/guides/git-worktree-task-runner.md). For persistent agent CLI TUI sessions, quotas, and proxy configuration, see the [Interactive TUI Sessions Guide](documentation/docs/guides/tui-sessions.md) and [TUI Driver Extension Reference](documentation/docs/mcp/tui-agent-mcp.md). For server memory diagnostics and heap profiling, see the [Jemalloc Heap Profiles Guide](documentation/docs/guides/jemalloc-prof.md).
+For a detailed breakdown of all configuration files in `~/.config/openduck/` (including `config.yaml`, `secrets.yaml`, `notifications.yaml`, `permission.yaml`, global `proxy`, and custom providers), see the [Configuration Files Guide](documentation/docs/guides/config-files.md). For quota-aware multi-provider balancing and dynamic quota plugins, see the [Quota-Aware Provider Routing Guide](documentation/docs/guides/multi-model/quota-aware-provider-routing.md). For running and scheduling tasks, see the [Running Tasks Guide](documentation/docs/guides/running-tasks.md). For isolated Git worktree task execution, see the [Git Worktree Task Runner Guide](documentation/docs/guides/git-worktree-task-runner.md). For persistent agent CLI TUI sessions, quotas, and proxy configuration, see the [Interactive TUI Sessions Guide](documentation/docs/guides/tui-sessions.md) and [TUI Driver Extension Reference](documentation/docs/mcp/tui-agent-mcp.md). For server memory diagnostics and heap profiling, see the [Jemalloc Heap Profiles Guide](documentation/docs/guides/jemalloc-prof.md).
 
 ### Key Environment Variables
 
@@ -403,6 +411,7 @@ For a detailed breakdown of all configuration files in `~/.config/openduck/` (in
 | `OPENDUCK_NOTIFICATION_CONFIG`| Custom file path to override `notifications.yaml` |
 | `OPENDUCK_PATH_ROOT` | Absolute root directory override for all XDG configuration and data paths |
 | `OPENDUCK_LOG_LEVEL` | Tracing log level (`info`, `debug`, `trace`) |
+| `OPENDUCK_SKIP_PUBLIC_PRICE_LOOKUP` | Set to skip refreshing the public LiteLLM pricing cache during receipt settlement |
 | `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` | Standard HTTP/SOCKS proxy URLs for routing provider and MCP network requests |
 
 _Note: All `GOOSE_*` environment variables and configuration paths remain supported as backwards-compatible aliases._

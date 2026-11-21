@@ -37,6 +37,7 @@ import type {
   ConfigScalar,
   HarnessSettingsUpdate,
   JudgeSettingsUpdate,
+  QuotaRouterStatus,
   TuiAgentProxyDocument,
   MemoryLog,
   NetworkStatus,
@@ -330,6 +331,9 @@ export function createApi(baseUrl: string, secret = '', options: ApiOptions = {}
       }),
     removeJudgeConfig: () =>
       request<AppConfigDocument>('/api/v1/config/judge', { method: 'DELETE' }),
+    getQuotaRouterStatus: () => request<QuotaRouterStatus>('/api/v1/config/quota-router/status'),
+    refreshQuotaRouterStatus: () =>
+      request<QuotaRouterStatus>('/api/v1/config/quota-router/refresh', { method: 'POST' }),
     listProjectRoots: () => request<{ roots: ProjectRoot[] }>('/api/v1/project-roots'),
     addProjectRoot: (input: { path: string; allowUntrustedPath?: boolean }) =>
       request<{ root: ProjectRoot }>('/api/v1/project-roots', {

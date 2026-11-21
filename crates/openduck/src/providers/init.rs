@@ -46,6 +46,7 @@ use crate::providers::databricks_v2_def::{self, DatabricksV2ProviderDef};
 use crate::providers::google_def::GoogleProviderDef;
 use crate::providers::ollama_def::OllamaProviderDef;
 use crate::providers::openai_def::OpenAiProviderDef;
+use crate::providers::quota_router_def::QuotaRouterProviderDef;
 use crate::{
     config::declarative_providers::register_declarative_providers,
     providers::provider_registry::ProviderEntry,
@@ -63,6 +64,7 @@ async fn init_registry() -> RwLock<ProviderRegistry> {
         use super::inventory::registrations;
 
         registry.register::<AdaptiveProviderDef>(false);
+        registry.register::<QuotaRouterProviderDef>(false);
         registry.register_with_inventory::<AmpAcpProvider>(
             false,
             Some(registrations::amp_acp_inventory()),

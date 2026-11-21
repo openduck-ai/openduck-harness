@@ -1053,7 +1053,11 @@ fn format_tokens(n: i64) -> String {
         }
         out.push(ch);
     }
-    if negative { format!("-{out}") } else { out }
+    if negative {
+        format!("-{out}")
+    } else {
+        out
+    }
 }
 
 /// Share line. Present whenever both sides of the comparison exist.

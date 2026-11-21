@@ -20,4 +20,6 @@ pub mod openai_compatible;
 
 pub use declarative::declarative_providers::*;
 
+pub mod quota;
+pub mod quota_router;
 pub mod snowflake;

@@ -1,0 +1,29 @@
+{
+  "name": "ark",
+  "engine": "openai",
+  "display_name": "Volcengine Ark",
+  "description": "Volcengine Ark (Doubao / Coding Plan) models through the OpenAI-compatible API.",
+  "api_key_env": "ARK_API_KEY",
+  "base_url": "https://ark.cn-beijing.volcengine.com/api/v3",
+  "dynamic_models": false,
+  "models": [
+    {
+      "name": "doubao-seed-2.0-code",
+      "context_limit": 256000
+    }
+  ],
+  "preserves_thinking": true,
+  "supports_streaming": true,
+  "model_doc_link": "https://www.volcengine.com/docs/82379",
+  "setup_steps": [
+    "Sign in to the Volcengine Ark console",
+    "Create an API key or Coding Plan endpoint",
+    "Set ARK_API_KEY (and optionally VOLC_ACCESSKEY / VOLC_SECRETKEY for quota monitoring)"
+  ],
+  "setup": {
+    "category": "model",
+    "setup_method": "single_api_key",
+    "group": "additional",
+    "docs_url": "https://www.volcengine.com/docs/82379"
+  }
+}

@@ -126,6 +126,8 @@ impl AgentRoutingHandle {
             config_version: snap.version,
             regular_model: None,
             economy_model: None,
+            quota_summary: None,
+            current_weights: None,
         })
     }
 }
