@@ -8,6 +8,7 @@ import {
   type Project,
   type ProjectDetail as ProjectDetailType,
   type ProjectInput,
+  type QuotaRouterStatus,
 } from '@aaif/goose-hub-core'
 import { createApi } from './api'
 import { Header, type NavPage } from './components/Header'
@@ -88,6 +89,7 @@ export default function App() {
   const [stoppingJobId, setStoppingJobId] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const runningRequestRef = useRef(0)
+  const [quotaRouterStatus, setQuotaRouterStatus] = useState<QuotaRouterStatus | null>(null)
 
   const allSessions = useAllProjectSessions()
 
@@ -323,6 +325,35 @@ export default function App() {
     return () => window.clearInterval(interval)
   }, [runningJobs.length])
 
+  const refreshQuotaRouterStatus = useCallback(async () => {
+    try {
+      const status = await api.getQuotaRouterStatus()
+      setQuotaRouterStatus(status)
+    } catch {
+      // Ignore quota router status fetch errors in header
+    }
+  }, [api])
+
+  useEffect(() => {
+    if (!isConnected) {
+      setQuotaRouterStatus(null)
+      return
+    }
+    void refreshQuotaRouterStatus()
+    const interval = window.setInterval(() => {
+      if (document.hidden) return
+      void refreshQuotaRouterStatus()
+    }, 30000)
+    const onVisible = () => {
+      if (!document.hidden) void refreshQuotaRouterStatus()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [isConnected, refreshQuotaRouterStatus, currentPage])
+
   const handleStopRunningJob = async (job: HarnessActiveJob) => {
     setStoppingJobId(job.jobId)
     setRunningJobsError('')
@@ -419,6 +450,7 @@ export default function App() {
         }}
         openProjectsCount={openProjects.length}
         runningTasksCount={runningJobs.length + activePromptingCount}
+        quotaRouterStatus={quotaRouterStatus}
       />
 
       <main className="app-main-content">

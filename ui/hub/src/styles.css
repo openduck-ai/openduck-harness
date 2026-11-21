@@ -488,6 +488,62 @@ button:disabled {
   box-shadow: 0 0 8px var(--accent-emerald);
 }
 
+.header-quota-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.4rem 0.85rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.header-quota-pill:hover {
+  background: var(--bg-card-hover);
+  border-color: var(--border-focus);
+  color: var(--text-primary);
+}
+
+.header-quota-pill .status-icon {
+  color: var(--text-muted);
+}
+
+.header-quota-pill .header-quota-provider {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.header-quota-pill .header-quota-value {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.header-quota-pill.ok .status-dot {
+  background: var(--accent-emerald);
+  box-shadow: 0 0 8px var(--accent-emerald);
+}
+
+.header-quota-pill.tight .status-dot {
+  background: var(--accent-amber);
+  box-shadow: 0 0 8px var(--accent-amber);
+}
+
+.header-quota-pill.exhausted .status-dot {
+  background: var(--accent-rose);
+  box-shadow: 0 0 8px var(--accent-rose);
+}
+
+.header-quota-pill.unknown .status-dot {
+  background: var(--text-muted);
+  box-shadow: none;
+}
+
 .new-project-btn {
   padding: 0.48rem 0.95rem;
   border-radius: var(--radius-sm);
