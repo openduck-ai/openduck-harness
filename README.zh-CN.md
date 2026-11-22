@@ -89,8 +89,8 @@ CLI 可执行文件为 `openduck`（旧版别名 `goose` 和 `duck` 仍可使用
   - **TUI 智能体页面（`/tui-agents`）**：统一管理智能体配置、账号绑定、配额池、活跃会话与审计历史，配备动态 CLI 模型发现、双模式模型选择器（模糊搜索目录与自定义模型自由输入）以及带可用性/停滞提示和手动重置控制的模型级配额状态徽章。
   - **内联自动保存任务创建器**：按项目划分的可折叠自动保存草稿编辑器，支持本地草稿持久化与丢弃控制。
   - **PDF 轨迹与结论导出**：将完整执行轨迹与结论导出为带样式的 PDF 进行下载、打印或预览，支持 CJK 字体（STSong-Light）。
-  - **深层链接与历史导航**：任务历史、智能体日志、文件预览与分栏状态的 URL 查询参数同步。
-  - **设置分组导航、自适应与配额感知路由**：服务端设置中带平滑滚动追踪的本地化侧边栏导航，包含自适应路由（`auto`/`regular`/`economy` 模式、非高峰时段）、配额感知 Provider 路由（`quota_router` 主/备后端、压力阈值、RPM 限制与探针配置）以及模型选择器中的实时路由标签。
+  - **深层链接与历史导航**：任务历史、智能体日志、文件预览、分栏状态与 URL 查询参数同步，并支持直接通过 URL Hash 深层链接跳转至指定的服务端设置分组（如 `#settings-quota-router`）。
+  - **设置分组导航、自适应与配额感知路由**：服务端设置中带平滑滚动追踪和 Hash 深层链接的本地化侧边栏导航，包含自适应路由（`auto`/`regular`/`economy` 模式、非高峰时段）、配额感知 Provider 路由（`quota_router` 主/备后端、压力阈值、RPM 限制与探针配置）、模型选择器中的实时路由标签，以及顶栏 **Quota Router 状态指示器与详情浮层**（展示经 `primary_actual_id` 解析的主 Provider 剩余配额、流量权重、配额窗口与重置时间、备用 Provider 软/硬 RPM 阈值、按需刷新，以及一键直达 `#settings-quota-router` 设置）。
   - **多仓库 Git 与项目工作区**：自动发现项目目录中的嵌套 Git 仓库、`.gitmodules` 子模块（含符号链接 Worktree 内的嵌套子模块）、符号链接仓库和 Worktree，支持项目级自定义仓库注册、仓库选择下拉框、按仓库作用域划分的状态/差异/暂存/提交工作流、上游领先/落后提交计数、工具栏与行级远程操作（pull、push 及子仓库提交，含冲突保护）、提交图谱与提交信息生成器。
 - **OpenDuck Desktop（`ui/desktop`）**：面向 macOS、Windows 和 Linux 的原生 Electron 桌面应用。
 - **OpenDuck Mobile PWA（`ui/mobile`）**：随时随地操控智能体并审批权限的移动端 Web 客户端。
@@ -333,8 +333,8 @@ Web Hub 是一个连接到 `openduck serve` 的企业级智能体管理控制台
 - **Provider 统计与网络耗时面板**：实时监控跨 Provider、模型和自适应路由层级（`adaptive_tier` 徽章）的 Token 消耗、延迟、TTFT、网络阶段耗时、请求量与成本。
 - **分页轨迹与编程智能体转录视图**：服务端分页轨迹查看器（`TaskTrajectoryViewer`）与 `AgentLogTranscript`，支持可配置分页大小、可折叠的推理/思考块、自适应路由层级徽章、解析后的 TUI 会话状态卡片、实时状态指示器，以及内置的 `ReceiptBanner` / `ReceiptDashboard` 结算面板，展示成本、旗舰/经济层级节省额、角色成本分布与质量指标，并支持一键复制 Markdown 与导出可分享的回执卡片。
 - **PDF 轨迹与结论导出**：将完整执行轨迹、成本与质量回执及结论卡片导出为支持 STSong-Light UTF-16BE CJK 字体的 PDF，用于直接下载、打印或预览。
-- **浏览器内配置与网络诊断**：直接在浏览器中查看并编辑 OpenDuck 设置、解耦的 Provider/角色模型、自适应模型路由（`auto`/`regular`/`economy` 模式与非高峰时段）及代理配置（`ServerSettings` 与 `NetworkStatusPanel`），提供本地化分组导航、活跃环境变量覆盖指示器以及实时连通性诊断。
-- **URL 导航与深层链接**：状态与 URL 查询参数（`page`、`project`、`tab`、`split`）保持同步，完整支持任务历史、智能体日志与文件预览的浏览器历史导航。
+- **浏览器内配置、配额状态与网络诊断**：直接在浏览器中查看并编辑 OpenDuck 设置、解耦的 Provider/角色模型、自适应模型路由（`auto`/`regular`/`economy` 模式与非高峰时段）、配额感知路由（`quota_router`）及代理配置（`ServerSettings` 与 `NetworkStatusPanel`），提供本地化分组导航、活跃环境变量覆盖指示器、实时连通性诊断，以及顶栏 Quota Router 状态指示器与交互式详情浮层（显示解析后的主 Provider、配额窗口、流量分配权重、备用 RPM 阈值、按需刷新及直达 `#settings-quota-router` 快捷跳转）。
+- **URL 导航与深层链接**：状态与 URL 查询参数（`page`、`project`、`tab`、`split`）及设置分组 Hash（如 `#settings-quota-router`）保持同步，完整支持任务历史、智能体日志、文件预览与服务端设置分组的浏览器历史导航。
 - **对话与会话管理器**：流式接收带工具审批的实时 ACP 响应、项目任务对话抽屉以及动态 Provider/模型切换。
 - **定时调度与邮件告警**：配置自动化 Cron 作业与 SMTP 通知收件人。
 
