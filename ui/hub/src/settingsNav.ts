@@ -46,6 +46,19 @@ export const settingsNavGroups: SettingsNavGroup[] = [
 /** Shown before the OpenDuck config sections have mounted. */
 export const OPENDUCK_CONFIG_FALLBACK_ID = 'settings-openduck'
 
+export const QUOTA_ROUTER_SETTINGS_SECTION_ID = 'settings-quota-router'
+
+const allSettingsSectionIds = new Set([
+  ...settingsNavGroups.flatMap((group) => group.items.map((item) => item.id)),
+  OPENDUCK_CONFIG_FALLBACK_ID,
+])
+
+export function parseSettingsHash(hash: string): string | null {
+  const normalized = hash.startsWith('#') ? hash.slice(1).trim() : hash.trim()
+  if (!normalized) return null
+  return allSettingsSectionIds.has(normalized) ? normalized : null
+}
+
 const configSectionIds = new Set(
   settingsNavGroups
     .find((group) => group.labelKey === 'settings.nav.configuration')

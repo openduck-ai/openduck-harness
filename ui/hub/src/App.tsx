@@ -25,6 +25,7 @@ import {
   type UrlNavState,
 } from './urlNav'
 import type { ProjectSubTab } from './lazyTabs'
+import { parseSettingsHash } from './settingsNav'
 import {
   LayoutDashboard,
   ShieldAlert,
@@ -70,6 +71,11 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ProjectSubTab | null>(initialNav.tab)
   const [splitSlug, setSplitSlug] = useState<string | null>(initialNav.split)
   const [destination, setDestination] = useState<HubDestination | null>(initialNav.destination)
+  const [settingsAnchor, setSettingsAnchor] = useState<{ id: string; seq: number } | null>(() => {
+    if (typeof window === 'undefined' || initialNav.page !== 'settings') return null
+    const id = parseSettingsHash(window.location.hash)
+    return id ? { id, seq: 0 } : null
+  })
   const navRef = useRef<UrlNavState>(initialNav)
   navRef.current = {
     page: currentPage,
@@ -93,36 +99,49 @@ export default function App() {
 
   const allSessions = useAllProjectSessions()
 
-  const publishNav = useCallback((patch: Partial<UrlNavState>, replace = false) => {
-    const current = navRef.current
-    const nextProject = patch.project !== undefined ? patch.project : current.project
-    const nextTab = patch.tab !== undefined ? patch.tab : current.tab
-    const nextPage = patch.page !== undefined ? patch.page : current.page
-    const nextSplit = patch.split !== undefined ? patch.split : current.split
-    let nextDestination = patch.destination !== undefined ? patch.destination : current.destination
-    if (patch.project !== undefined && patch.project !== current.project && patch.destination === undefined) {
-      nextDestination = null
-    }
-    if (patch.tab !== undefined && patch.tab !== current.tab && patch.destination === undefined) {
-      nextDestination = null
-    }
-    if (!nextProject) nextDestination = null
+  const publishNav = useCallback(
+    (
+      patch: Partial<UrlNavState>,
+      replace = false,
+      options?: { hash?: string | null },
+    ) => {
+      const current = navRef.current
+      const nextProject = patch.project !== undefined ? patch.project : current.project
+      const nextTab = patch.tab !== undefined ? patch.tab : current.tab
+      const nextPage = patch.page !== undefined ? patch.page : current.page
+      const nextSplit = patch.split !== undefined ? patch.split : current.split
+      let nextDestination = patch.destination !== undefined ? patch.destination : current.destination
+      if (patch.project !== undefined && patch.project !== current.project && patch.destination === undefined) {
+        nextDestination = null
+      }
+      if (patch.tab !== undefined && patch.tab !== current.tab && patch.destination === undefined) {
+        nextDestination = null
+      }
+      if (!nextProject) nextDestination = null
 
-    const next: UrlNavState = {
-      page: nextProject ? 'projects' : nextPage,
-      project: nextProject,
-      tab: nextProject ? nextTab : null,
-      split: nextProject ? nextSplit : null,
-      destination: nextDestination,
-    }
-    navRef.current = next
-    setCurrentPage(next.page)
-    setActiveSlug(next.project)
-    setActiveTab(next.tab)
-    setSplitSlug(next.split)
-    setDestination(next.destination)
-    syncUrlNav(next, replace)
-  }, [])
+      const next: UrlNavState = {
+        page: nextProject ? 'projects' : nextPage,
+        project: nextProject,
+        tab: nextProject ? nextTab : null,
+        split: nextProject ? nextSplit : null,
+        destination: nextDestination,
+      }
+      const nextHash =
+        options?.hash !== undefined
+          ? options.hash
+          : current.page === 'settings' && next.page !== 'settings'
+            ? ''
+            : undefined
+      navRef.current = next
+      setCurrentPage(next.page)
+      setActiveSlug(next.project)
+      setActiveTab(next.tab)
+      setSplitSlug(next.split)
+      setDestination(next.destination)
+      syncUrlNav(next, replace, nextHash)
+    },
+    [],
+  )
 
   const load = useCallback(async () => {
     setBusy(true)
@@ -255,6 +274,8 @@ export default function App() {
       setActiveTab(nav.tab)
       setSplitSlug(nav.split)
       setDestination(nav.destination)
+      const hashId = nav.page === 'settings' ? parseSettingsHash(window.location.hash) : null
+      setSettingsAnchor(prev => (hashId ? { id: hashId, seq: (prev?.seq ?? 0) + 1 } : null))
       if (formatUrlNavQuery(nav) !== window.location.search) {
         syncUrlNav(nav, true)
       }
@@ -271,15 +292,25 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState)
   }, [projects, openProjects, open])
 
-  const handleSelectPage = (page: NavPage) => {
+  const handleSelectPage = (page: NavPage, options?: { hash?: string | null }) => {
     const stayOnProject = page === 'projects'
-    publishNav({
-      page,
-      project: stayOnProject ? navRef.current.project : null,
-      tab: stayOnProject ? navRef.current.tab : null,
-      split: stayOnProject ? navRef.current.split : null,
-      destination: stayOnProject ? navRef.current.destination : null,
-    })
+    const validHash = page === 'settings' && options?.hash ? parseSettingsHash(options.hash) : null
+    if (validHash) {
+      setSettingsAnchor(prev => ({ id: validHash, seq: (prev?.seq ?? 0) + 1 }))
+    } else if (page !== 'settings' || options?.hash === null || options?.hash === '') {
+      setSettingsAnchor(null)
+    }
+    publishNav(
+      {
+        page,
+        project: stayOnProject ? navRef.current.project : null,
+        tab: stayOnProject ? navRef.current.tab : null,
+        split: stayOnProject ? navRef.current.split : null,
+        destination: stayOnProject ? navRef.current.destination : null,
+      },
+      false,
+      { hash: page === 'settings' ? (validHash ?? '') : '' },
+    )
   }
 
   const refreshRunningJobs = useCallback(async () => {
@@ -771,6 +802,7 @@ export default function App() {
                 api={api}
                 totalProjects={projects.length}
                 activeSessionsCount={activeLiveSessionsCount}
+                targetSection={settingsAnchor}
               />
             </Suspense>
           </div>

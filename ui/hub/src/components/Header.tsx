@@ -22,6 +22,7 @@ import {
   shouldShowHeaderQuota,
 } from '../headerQuota'
 import { formatDateTime } from '../i18n/format'
+import { QUOTA_ROUTER_SETTINGS_SECTION_ID } from '../settingsNav'
 import type { NavPage } from '../urlNav'
 import { LocaleSwitcher } from './LocaleSwitcher.tsx'
 
@@ -29,7 +30,7 @@ export type { NavPage }
 
 interface HeaderProps {
   currentPage: NavPage
-  onSelectPage: (page: NavPage) => void
+  onSelectPage: (page: NavPage, options?: { hash?: string | null }) => void
   isConnected: boolean
   onNewProject: () => void
   openProjectsCount: number
@@ -457,7 +458,7 @@ export function Header({
                     className="header-quota-settings-btn"
                     onClick={() => {
                       setQuotaPopoverOpen(false)
-                      onSelectPage('settings')
+                      onSelectPage('settings', { hash: QUOTA_ROUTER_SETTINGS_SECTION_ID })
                     }}
                   >
                     <Settings size={13} />

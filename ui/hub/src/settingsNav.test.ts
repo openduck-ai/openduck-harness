@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   OPENDUCK_CONFIG_FALLBACK_ID,
+  QUOTA_ROUTER_SETTINGS_SECTION_ID,
+  parseSettingsHash,
   resolveSettingsSectionTarget,
   settingsNavGroups,
 } from './settingsNav.ts'
@@ -34,4 +36,16 @@ test('resolveSettingsSectionTarget falls back while configuration sections are a
     resolveSettingsSectionTarget('settings-roots', available),
     'settings-roots',
   )
+})
+
+test('parseSettingsHash accepts valid section anchors and rejects unknown ones', () => {
+  assert.equal(
+    parseSettingsHash(`#${QUOTA_ROUTER_SETTINGS_SECTION_ID}`),
+    QUOTA_ROUTER_SETTINGS_SECTION_ID,
+  )
+  assert.equal(parseSettingsHash('settings-providers'), 'settings-providers')
+  assert.equal(parseSettingsHash(`#${OPENDUCK_CONFIG_FALLBACK_ID}`), OPENDUCK_CONFIG_FALLBACK_ID)
+  assert.equal(parseSettingsHash(''), null)
+  assert.equal(parseSettingsHash('#'), null)
+  assert.equal(parseSettingsHash('#unknown-section'), null)
 })

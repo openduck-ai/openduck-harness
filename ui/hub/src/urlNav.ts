@@ -276,11 +276,21 @@ export function resolvedLogPaging(
   return { page: destination.logPage ?? 1, limit: size }
 }
 
-export function syncUrlNav(state: Partial<UrlNavState>, replace = false): void {
+export function syncUrlNav(
+  state: Partial<UrlNavState>,
+  replace = false,
+  hash?: string | null,
+): void {
   if (typeof window === 'undefined' || !window.history) return
 
   const query = formatUrlNavQuery(state)
-  const newUrl = `${window.location.pathname}${query}${window.location.hash}`
+  const resolvedHash =
+    hash === undefined
+      ? window.location.hash
+      : hash
+        ? `#${hash.replace(/^#/, '')}`
+        : ''
+  const newUrl = `${window.location.pathname}${query}${resolvedHash}`
   const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`
   if (newUrl === currentUrl) return
 

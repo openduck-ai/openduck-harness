@@ -9,6 +9,7 @@ import { useProjectRoots } from './useProjectRoots'
 import { MemoryMonitorPanel } from './MemoryMonitorPanel'
 import { NetworkStatusPanel } from './NetworkStatusPanel'
 import {
+  parseSettingsHash,
   resolveSettingsSectionTarget,
   settingsNavGroups,
 } from '../settingsNav.ts'
@@ -21,6 +22,7 @@ interface ServerSettingsProps {
   api: ReturnType<typeof createApi>
   totalProjects: number
   activeSessionsCount: number
+  targetSection?: { id: string; seq: number } | null
 }
 
 export function ServerSettings({
@@ -31,6 +33,7 @@ export function ServerSettings({
   api,
   totalProjects,
   activeSessionsCount,
+  targetSection,
 }: ServerSettingsProps) {
   const { t } = useTranslation()
   const { themePreference, setThemePreference, resolvedTheme } = useTheme()
@@ -64,8 +67,45 @@ export function ServerSettings({
   const [visibleSection, setVisibleSection] = useState('settings-connection')
   const [pinnedSection, setPinnedSection] = useState<string | null>(null)
   const pinnedRef = useRef<string | null>(null)
+  const pendingAnchorRef = useRef<string | null>(null)
   const sectionsRef = useRef<HTMLDivElement>(null)
   const activeSection = pinnedSection ?? visibleSection
+
+  const getAvailableSections = () => {
+    const root = sectionsRef.current
+    return new Set(
+      [...(root?.querySelectorAll<HTMLElement>('[data-settings-section]') ?? [])]
+        .map((node) => node.dataset.settingsSection)
+        .filter((sectionId): sectionId is string => Boolean(sectionId)),
+    )
+  }
+
+  const scrollElementIntoView = (element: HTMLElement) => {
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    element.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' })
+  }
+
+  const scrollToSection = (id: string, options?: { updateHash?: boolean }) => {
+    const available = getAvailableSections()
+    if (available.has(id)) {
+      pendingAnchorRef.current = null
+    } else {
+      pendingAnchorRef.current = id
+    }
+    const targetId = resolveSettingsSectionTarget(id, available)
+    const target = document.getElementById(targetId)
+    pinnedRef.current = id
+    setPinnedSection(id)
+    if (options?.updateHash && typeof window !== 'undefined' && window.history) {
+      const nextUrl = `${window.location.pathname}${window.location.search}#${id}`
+      if (nextUrl !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+        window.history.replaceState(null, '', nextUrl)
+      }
+    }
+    if (target) {
+      scrollElementIntoView(target)
+    }
+  }
 
   useEffect(() => {
     const root = sectionsRef.current
@@ -92,10 +132,22 @@ export function ServerSettings({
       if (frame) return
       frame = requestAnimationFrame(update)
     }
+    const onMutations = () => {
+      onScroll()
+      const pending = pendingAnchorRef.current
+      if (pending) {
+        const target = document.getElementById(pending)
+        if (target) {
+          pendingAnchorRef.current = null
+          scrollElementIntoView(target)
+        }
+      }
+    }
     const releasePin = (event: Event) => {
       const target = event.target
       if (target instanceof Element && target.closest('.settings-section-nav')) return
       pinnedRef.current = null
+      pendingAnchorRef.current = null
       setPinnedSection(null)
     }
     update()
@@ -104,7 +156,7 @@ export function ServerSettings({
     window.addEventListener('wheel', releasePin, { passive: true })
     window.addEventListener('touchmove', releasePin, { passive: true })
     window.addEventListener('pointerdown', releasePin)
-    const mutations = new MutationObserver(onScroll)
+    const mutations = new MutationObserver(onMutations)
     mutations.observe(root, { childList: true, subtree: true })
     return () => {
       window.removeEventListener('scroll', onScroll)
@@ -117,21 +169,25 @@ export function ServerSettings({
     }
   }, [])
 
-  const scrollToSection = (id: string) => {
-    const root = sectionsRef.current
-    const available = new Set(
-      [...(root?.querySelectorAll<HTMLElement>('[data-settings-section]') ?? [])]
-        .map((node) => node.dataset.settingsSection)
-        .filter((sectionId): sectionId is string => Boolean(sectionId)),
-    )
-    const targetId = resolveSettingsSectionTarget(id, available)
-    const target = document.getElementById(targetId)
-    if (!target) return
-    pinnedRef.current = id
-    setPinnedSection(id)
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' })
-  }
+  useEffect(() => {
+    const initialId =
+      targetSection?.id ??
+      (typeof window !== 'undefined' ? parseSettingsHash(window.location.hash) : null)
+    if (initialId) {
+      scrollToSection(initialId, { updateHash: Boolean(targetSection?.id) })
+    }
+  }, [targetSection])
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const id = parseSettingsHash(window.location.hash)
+      if (id) {
+        scrollToSection(id, { updateHash: false })
+      }
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
 
   const handleSave = () => {
     onSaveConnection(inputUrl, inputSecret)
@@ -188,7 +244,7 @@ export function ServerSettings({
                   type="button"
                   className={activeSection === item.id ? 'active' : ''}
                   aria-current={activeSection === item.id ? 'true' : undefined}
-                  onClick={() => scrollToSection(item.id)}
+                  onClick={() => scrollToSection(item.id, { updateHash: true })}
                 >
                   {t(item.labelKey)}
                 </button>
