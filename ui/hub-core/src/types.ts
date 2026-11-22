@@ -1449,6 +1449,7 @@ export interface QuotaRouterStatus {
   enabled: boolean
   mode: string
   primaryId: string
+  primaryActualId?: string | null
   primaryModel: string
   secondaryId: string
   secondaryModel: string

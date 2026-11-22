@@ -109,3 +109,21 @@ test('getHeaderQuotaSummary maps tight, exhausted, and missing/stale snapshots t
   assert.equal(staleSnap.tone, 'unknown')
   assert.equal(staleSnap.stale, true)
 })
+
+test('getHeaderQuotaSummary prefers primaryActualId when primaryId is adaptive', () => {
+  const resolved = getHeaderQuotaSummary(
+    makeStatus({
+      primaryId: 'adaptive',
+      primaryActualId: 'ark',
+    }),
+  )
+  assert.equal(resolved.primaryId, 'ark')
+
+  const fallback = getHeaderQuotaSummary(
+    makeStatus({
+      primaryId: 'adaptive',
+      primaryActualId: '   ',
+    }),
+  )
+  assert.equal(fallback.primaryId, 'adaptive')
+})

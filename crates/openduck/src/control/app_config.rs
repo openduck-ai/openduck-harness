@@ -2678,6 +2678,7 @@ pub struct QuotaRouterStatusResponse {
     pub enabled: bool,
     pub mode: String,
     pub primary_id: String,
+    pub primary_actual_id: String,
     pub primary_model: String,
     pub secondary_id: String,
     pub secondary_model: String,
@@ -2777,6 +2778,48 @@ fn build_quota_router_runtime_settings(
     )
 }
 
+async fn resolve_actual_primary_provider(config: &Config, primary_id: &str) -> String {
+    if primary_id != crate::providers::adaptive_def::ADAPTIVE_PROVIDER_NAME {
+        return primary_id.to_string();
+    }
+    let regular_provider = config
+        .get_param::<String>("ADAPTIVE_REGULAR_PROVIDER")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != primary_id);
+    if let Some(provider) = regular_provider {
+        return provider;
+    }
+    let base_provider = config
+        .get_param::<String>("ADAPTIVE_BASE_PROVIDER")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != primary_id);
+    if let Ok(regular_spec) = config.get_param::<String>("ADAPTIVE_REGULAR_MODEL") {
+        if let Ok((provider, _)) = crate::providers::adaptive_def::resolve_candidate_spec(
+            &regular_spec,
+            None,
+            base_provider.as_deref(),
+        )
+        .await
+        {
+            if provider != primary_id {
+                return provider;
+            }
+        }
+    }
+    if let Some(provider) = base_provider {
+        return provider;
+    }
+    let probe_type_str = config_param_or_default(config, "QUOTA_ROUTER_PRIMARY_PROBE_TYPE", "ark");
+    if let Ok(openduck_providers::quota::ProbeType::Ark) =
+        std::str::FromStr::from_str(&probe_type_str)
+    {
+        return "ark".to_string();
+    }
+    primary_id.to_string()
+}
+
 pub async fn get_quota_router_status(
     config: &Config,
     refresh_error: Option<String>,
@@ -2858,10 +2901,13 @@ pub async fn get_quota_router_status(
                     .collect(),
             });
 
+    let primary_actual_id = resolve_actual_primary_provider(config, &primary_id).await;
+
     QuotaRouterStatusResponse {
         enabled,
         mode: routing_config.mode.as_str(),
         primary_id,
+        primary_actual_id,
         primary_model,
         secondary_id,
         secondary_model,
@@ -3996,6 +4042,7 @@ providers:
 
         let status = get_quota_router_status(&fixture.config, None).await;
         assert_eq!(status.primary_id, "ark");
+        assert_eq!(status.primary_actual_id, "ark");
         assert_eq!(status.secondary_id, "nvidia");
         assert!((status.primary_pressure - 0.65).abs() < 1e-6);
         assert!(status.primary_weight < 1.0 && status.primary_weight > 0.4);
@@ -4004,5 +4051,22 @@ providers:
         assert_eq!(snap.health, "tight");
         assert_eq!(snap.windows.len(), 1);
         assert_eq!(snap.windows[0].name, "weekly");
+    }
+
+    #[tokio::test]
+    async fn quota_router_status_resolves_actual_provider_for_adaptive_primary() {
+        let fixture = fixture_with("");
+        fixture
+            .config
+            .set_param("QUOTA_ROUTER_PRIMARY_PROVIDER", "adaptive")
+            .unwrap();
+        fixture
+            .config
+            .set_param("ADAPTIVE_BASE_PROVIDER", "ark")
+            .unwrap();
+
+        let status = get_quota_router_status(&fixture.config, None).await;
+        assert_eq!(status.primary_id, "adaptive");
+        assert_eq!(status.primary_actual_id, "ark");
     }
 }

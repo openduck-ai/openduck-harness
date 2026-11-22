@@ -65,7 +65,7 @@ export function getHeaderQuotaSummary(status: QuotaRouterStatus): HeaderQuotaSum
 
   return {
     tone,
-    primaryId: status.primaryId,
+    primaryId: status.primaryActualId?.trim() || status.primaryId,
     secondaryId: status.secondaryId,
     pressurePercent,
     remainingPercent,
