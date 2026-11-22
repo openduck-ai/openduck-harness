@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { QuotaRouterStatus } from '@aaif/goose-hub-core'
-import { getHeaderQuotaSummary, shouldShowHeaderQuota } from './headerQuota.ts'
+import {
+  getHeaderQuotaDetails,
+  getHeaderQuotaSummary,
+  shouldShowHeaderQuota,
+} from './headerQuota.ts'
 
 function makeStatus(overrides: Partial<QuotaRouterStatus> = {}): QuotaRouterStatus {
   return {
@@ -126,4 +130,62 @@ test('getHeaderQuotaSummary prefers primaryActualId when primaryId is adaptive',
     }),
   )
   assert.equal(fallback.primaryId, 'adaptive')
+})
+
+test('getHeaderQuotaDetails returns models, thresholds, metadata, and window details', () => {
+  const details = getHeaderQuotaDetails(
+    makeStatus({
+      primaryId: 'adaptive',
+      primaryActualId: 'ark',
+      refreshError: 'temporary probe timeout',
+      primarySnapshot: {
+        providerId: 'ark',
+        planStatus: 'pro',
+        health: 'healthy',
+        stale: false,
+        fetchedAt: '2026-11-21T10:00:00Z',
+        staleAfterSecs: 300,
+        rawSummary: '5h: 25% used',
+        windows: [
+          {
+            name: '5h',
+            usedRatio: 0.25,
+            used: 250,
+            limit: 1000,
+            unit: 'requests',
+            resetAt: '2026-11-21T15:00:00Z',
+            windowSecs: 18000,
+          },
+        ],
+      },
+    }),
+  )
+
+  assert.equal(details.mode, 'auto')
+  assert.equal(details.primaryConfiguredId, 'adaptive')
+  assert.equal(details.primaryId, 'ark')
+  assert.equal(details.primaryModel, 'doubao-seed-2.0-code')
+  assert.equal(details.secondaryModel, 'z-ai/glm-4.7')
+  assert.equal(details.planStatus, 'pro')
+  assert.equal(details.fetchedAt, '2026-11-21T10:00:00Z')
+  assert.equal(details.rawSummary, '5h: 25% used')
+  assert.equal(details.refreshError, 'temporary probe timeout')
+  assert.deepEqual(details.secondaryRpm, {
+    currentRpm: 3,
+    rpmLimit: 40,
+    softRpm: 34,
+    hardRpm: 38,
+  })
+  assert.deepEqual(details.windows, [
+    {
+      name: '5h',
+      usedPercent: 25,
+      remainingPercent: 75,
+      used: 250,
+      limit: 1000,
+      unit: 'requests',
+      resetAt: '2026-11-21T15:00:00Z',
+      windowSecs: 18000,
+    },
+  ])
 })

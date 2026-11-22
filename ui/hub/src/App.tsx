@@ -334,6 +334,11 @@ export default function App() {
     }
   }, [api])
 
+  const handleRefreshQuotaRouterStatus = useCallback(async () => {
+    const status = await api.refreshQuotaRouterStatus()
+    setQuotaRouterStatus(status)
+  }, [api])
+
   useEffect(() => {
     if (!isConnected) {
       setQuotaRouterStatus(null)
@@ -451,6 +456,7 @@ export default function App() {
         openProjectsCount={openProjects.length}
         runningTasksCount={runningJobs.length + activePromptingCount}
         quotaRouterStatus={quotaRouterStatus}
+        onRefreshQuotaRouterStatus={handleRefreshQuotaRouterStatus}
       />
 
       <main className="app-main-content">
