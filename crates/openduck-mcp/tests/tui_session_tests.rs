@@ -142,6 +142,34 @@ async fn test_agy_waits_for_ready_composer_before_pasting() {
 }
 
 #[tokio::test]
+async fn test_follow_up_prompt_submits_when_idle_screen_does_not_change() {
+    let dir = tempdir().unwrap();
+    let backend = Arc::new(MockMultiplexerBackend::new());
+    let handle = mock_agy_session(backend.clone(), dir.path()).await;
+    handle
+        .send_prompt("first", false, Duration::from_secs(10))
+        .await
+        .unwrap();
+    *handle.last_submission.lock().await = Some(std::time::Instant::now() - Duration::from_secs(2));
+
+    let started = std::time::Instant::now();
+    handle
+        .send_prompt("second", false, Duration::from_secs(10))
+        .await
+        .unwrap();
+
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let pane = backend.get_pane("agy_submit").unwrap();
+    assert_eq!(
+        pane.pasted
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["first", "second"]
+    );
+}
+
+#[tokio::test]
 async fn test_send_prompt_rejects_working_session_without_pasting() {
     let dir = tempdir().unwrap();
     let backend = Arc::new(MockMultiplexerBackend::new());
@@ -186,6 +214,47 @@ async fn test_agy_idle_without_composer_bounds_still_accepts_prompt() {
     let pane = backend.get_pane("agy_submit").unwrap();
     assert_eq!(pane.pasted.len(), 1);
     assert_eq!(pane.pasted[0].0, "implement catalog");
+}
+
+#[tokio::test]
+async fn test_agy_mode_hint_inside_composer_counts_as_empty() {
+    let profile = profile_for_kind(AgentCliKind::Agy);
+    let hinted = "\
+ ┃ Auto is now the default agent mode
+ ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.
+ ┃ esc to dismiss
+────────────────────────────────────────
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+────────────────────────────────────────
+? for shortcuts
+";
+    assert_eq!(profile.classify_screen(hinted), TuiPaneState::IdlePrompt);
+    assert_eq!(profile.composer_text(hinted).as_deref(), Some(""));
+    for hint in [
+        "Plan mode: research & plan only (shift+tab to cycle)",
+        "Accept-edits mode: file edits auto-approved (shift+tab to cycle)",
+        "Best-of-N mode: fork into parallel arms and pick a winner (shift+tab to cycle)",
+    ] {
+        let screen = format!("────────────────────────────────────────\n> {hint}\n────────────────────────────────────────\n");
+        assert_eq!(profile.composer_text(&screen).as_deref(), Some(""));
+    }
+    let typed = "────────────────────────────────────────\n> review the project\n────────────────────────────────────────\n";
+    assert_eq!(
+        profile.composer_text(typed).as_deref(),
+        Some("review the project")
+    );
+
+    let dir = tempdir().unwrap();
+    let backend = Arc::new(MockMultiplexerBackend::new());
+    let handle = mock_agy_session(backend.clone(), dir.path()).await;
+    backend.set_screen("agy_submit", hinted);
+    handle
+        .send_prompt("review the project", false, Duration::from_secs(3))
+        .await
+        .unwrap();
+    let pane = backend.get_pane("agy_submit").unwrap();
+    assert_eq!(pane.pasted.len(), 1);
+    assert_eq!(pane.pasted[0].0, "review the project");
 }
 
 #[tokio::test]
@@ -898,8 +967,37 @@ fn test_approval_keys_select_affirmative_option_in_numbered_menus() {
         ),
         ("Do you trust this directory? [y/N]", vec!["y", "Enter"]),
         ("Choose a theme", vec!["Enter"]),
+        ("Confirm action?", vec!["Enter"]),
     ] {
         assert_eq!(suggested_approval_keys(screen), expected, "{screen}");
+    }
+}
+
+#[test]
+fn test_idle_composer_with_question_prose_is_not_classified_as_approval() {
+    let screens = [
+        "Would you like me to proceed with refactoring this?\n\n❯",
+        "I updated the workspace file so you can trust the build.\n>",
+        "Can you confirm this behavior?\n│ ❯ │\n? for shortcuts",
+    ];
+
+    for kind in [
+        AgentCliKind::Claude,
+        AgentCliKind::Codex,
+        AgentCliKind::Grok,
+        AgentCliKind::Agy,
+        AgentCliKind::Custom,
+    ] {
+        let profile = profile_for_kind(kind);
+        for screen in screens {
+            assert_eq!(
+                profile.classify_screen(screen),
+                TuiPaneState::IdlePrompt,
+                "Profile {:?} falsely classified idle screen as approval: {}",
+                kind,
+                screen
+            );
+        }
     }
 }
 

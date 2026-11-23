@@ -4,6 +4,8 @@ import type { ProjectTaskDefinition, TaskDraft } from '@aaif/goose-hub-core'
 import {
   applyTaskDraft,
   calculateTaskMaxTurnsFromSubtasks,
+  canRequestTaskSplit,
+  isSplitTaskRequest,
   recalculateSubtasksTurns,
   shouldReplaceGeneratedTaskId,
   subtaskSaveError,
@@ -53,6 +55,22 @@ const draft: TaskDraft = {
     },
   ],
 }
+
+test('split is a short chat turn and stays available once the task is described', () => {
+  assert.equal(isSplitTaskRequest('Split this into subtasks.'), true)
+  assert.equal(isSplitTaskRequest('  把这个任务拆成子任务。 '), true)
+  assert.equal(isSplitTaskRequest('Implement the login form'), false)
+  assert.equal(canRequestTaskSplit('', []), false)
+  assert.equal(canRequestTaskSplit('Fix the login form', []), true)
+  assert.equal(
+    canRequestTaskSplit('', [{ role: 'user', content: 'Split this into subtasks.' }]),
+    false,
+  )
+  assert.equal(
+    canRequestTaskSplit('', [{ role: 'user', content: 'Add a login form and tests' }]),
+    true,
+  )
+})
 
 test('a generated id is replaced when the chat drafts a new task', () => {
   assert.equal(shouldReplaceGeneratedTaskId('task-123456', false), true)

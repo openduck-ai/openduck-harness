@@ -6,19 +6,27 @@ import type {
   ProviderCallRecord,
   TaskProviderStats,
 } from '@aaif/goose-hub-core'
+import { normalizeLocale } from '../i18n/locales.ts'
 import { computeTaskProviderStats } from '../taskTrajectory.ts'
 import {
-  Zap,
-  CheckCircle2,
+  exportProviderStatsCard,
+  renderProviderStatsMarkdown,
+} from '../providerStatsShare.ts'
+import {
   AlertCircle,
-  Clock,
-  RotateCcw,
-  Sparkles,
-  Search,
   ArrowRight,
-  Layers,
   Bot,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
   DollarSign,
+  Download,
+  Layers,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Zap,
 } from 'lucide-react'
 
 interface ProviderStatsDashboardProps {
@@ -39,7 +47,8 @@ export function ProviderStatsDashboard({
   providerStats: inputProviderStats,
   onJumpToStep,
 }: ProviderStatsDashboardProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const shareLocale = normalizeLocale(i18n.resolvedLanguage || i18n.language || 'en')
   const providerStats = useMemo(
     () => inputProviderStats ?? computeTaskProviderStats(run),
     [inputProviderStats, run],
@@ -48,6 +57,8 @@ export function ProviderStatsDashboard({
   const [selectedProvider, setSelectedProvider] = useState<string>('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [expandedCallId, setExpandedCallId] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [exportState, setExportState] = useState<'idle' | 'copied' | 'downloaded' | 'failed'>('idle')
 
   // Flatten all calls across steps
   const allCalls = useMemo<FlattenedCallRecord[]>(() => {
@@ -121,24 +132,85 @@ export function ProviderStatsDashboard({
     setExpandedCallId(prev => (prev === id ? null : id))
   }
 
+  const copyMarkdown = async () => {
+    await navigator.clipboard.writeText(
+      renderProviderStatsMarkdown({ ...providerStats, taskId: run.taskId }, shareLocale),
+    )
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1500)
+  }
+
+  const exportCard = async () => {
+    try {
+      const result = await exportProviderStatsCard(
+        {
+          ...providerStats,
+          taskId: run.taskId,
+        },
+        shareLocale,
+      )
+      setExportState(result)
+    } catch {
+      setExportState('failed')
+    }
+    setTimeout(() => setExportState('idle'), 1800)
+  }
+
+  const exportLabel =
+    exportState === 'copied'
+      ? t('receipt.cardCopied')
+      : exportState === 'downloaded'
+        ? t('receipt.cardDownloaded')
+        : exportState === 'failed'
+          ? t('receipt.cardFailed')
+          : t('receipt.exportCard')
+
   return (
     <div className="provider-stats-dashboard">
       {/* 1. Header Banner */}
       <div className="stats-dashboard-header">
-        <div className="stats-header-titles">
-          <div className="stats-header-badge">
-            <Zap size={14} className="text-accent" />
-            <span>{t('config.stats.telemetry')}</span>
+        <div className="stats-header-top">
+          <div className="stats-header-titles">
+            <div className="stats-header-badge">
+              <Zap size={14} className="text-accent" />
+              <span>{t('config.stats.telemetry')}</span>
+            </div>
+            <h3>{t('config.stats.title')}</h3>
+            <p className="stats-header-desc">
+              <Trans
+                t={t}
+                i18nKey="config.stats.description"
+                values={{ taskId: run.taskId }}
+                components={{ code: <code /> }}
+              />
+            </p>
           </div>
-          <h3>{t('config.stats.title')}</h3>
-          <p className="stats-header-desc">
-            <Trans
-              t={t}
-              i18nKey="config.stats.description"
-              values={{ taskId: run.taskId }}
-              components={{ code: <code /> }}
-            />
-          </p>
+          {providerStats.totalCalls > 0 && (
+            <div className="receipt-actions">
+              <button
+                type="button"
+                className="receipt-copy-btn"
+                onClick={() => void copyMarkdown()}
+                title={t('receipt.copyMarkdown')}
+              >
+                {copied ? <Check size={14} /> : <Copy size={14} />}
+                {copied ? t('receipt.copied') : t('receipt.copyMarkdown')}
+              </button>
+              <button
+                type="button"
+                className="receipt-copy-btn"
+                onClick={() => void exportCard()}
+                title={t('receipt.exportCard')}
+              >
+                {exportState === 'copied' || exportState === 'downloaded' ? (
+                  <Check size={14} />
+                ) : (
+                  <Download size={14} />
+                )}
+                {exportLabel}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 

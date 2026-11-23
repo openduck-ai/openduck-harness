@@ -10040,17 +10040,34 @@ textarea {
 .task-draft-chat {
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
-  margin-bottom: 1rem;
-  padding: 0.85rem;
+  gap: 0.75rem;
+  margin-bottom: 0.35rem;
+  padding: 0.9rem 0.95rem 0.75rem;
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  background: var(--bg-tertiary, rgba(255, 255, 255, 0.03));
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
 }
 
 .task-draft-chat.mention-open {
   position: relative;
   z-index: 4;
+}
+
+.task-draft-chat-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+}
+
+.task-draft-chat-intro {
+  min-width: 0;
+}
+
+.task-draft-title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 650;
+  color: var(--text-heading);
 }
 
 .task-draft-hint,
@@ -10064,56 +10081,134 @@ textarea {
 .task-draft-log {
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
-  max-height: 220px;
+  gap: 0.85rem;
+  min-height: 8.5rem;
+  max-height: min(420px, 48vh);
   overflow-y: auto;
-  padding-right: 0.2rem;
+  padding: 0.2rem 0.1rem 0.15rem;
 }
 
-.task-draft-msg {
+.task-draft-empty {
+  margin: auto;
+  text-align: center;
+  max-width: 28rem;
+}
+
+.task-draft-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+}
+
+.task-draft-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--accent-lime-tint);
+  color: var(--accent-lime-text);
+  border: 1px solid var(--accent-lime-border);
+}
+
+.task-draft-row.is-user .task-draft-avatar {
+  background: var(--accent-sky-tint);
+  color: var(--accent-sky);
+  border-color: var(--accent-sky-border);
+}
+
+.task-draft-bubble {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
-  max-width: 95%;
+  gap: 0.25rem;
 }
 
-.task-draft-msg p {
+.task-draft-bubble p {
   margin: 0;
   white-space: pre-wrap;
-  font-size: 0.82rem;
-  line-height: 1.4;
+  overflow-wrap: anywhere;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 0.7rem 0.9rem;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--text-primary);
 }
 
-.task-draft-msg.is-user {
-  align-self: flex-end;
+.task-draft-pending-line {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
 }
 
-.task-draft-msg.is-assistant {
-  align-self: flex-start;
+.task-draft-row.is-user .task-draft-bubble p {
+  background: var(--accent-sky-tint);
+  border-color: var(--accent-sky-border);
 }
 
 .task-draft-role {
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   font-weight: 600;
-  color: var(--text-tertiary, #94a3b8);
+  color: var(--text-heading);
 }
 
 .task-draft-compose {
   display: flex;
-  align-items: flex-end;
-  gap: 0.5rem;
+  flex-direction: column;
+  gap: 0.4rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  padding: 0.55rem 0.7rem 0.5rem;
+}
+
+.task-draft-compose:focus-within {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--accent-sky-tint);
 }
 
 .task-draft-input {
   position: relative;
-  flex: 1;
   min-width: 0;
   z-index: 2;
 }
 
-.task-draft-input .form-textarea {
+.task-draft-textarea {
   width: 100%;
   min-height: 2.6rem;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0.15rem 0.1rem;
+  resize: vertical;
+}
+
+.task-draft-textarea:focus {
+  border: 0;
+  box-shadow: none;
+}
+
+.task-draft-compose-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.task-draft-compose-bar .task-draft-hint {
+  margin: 0;
+}
+
+.task-draft-compose-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-left: auto;
 }
 
 .task-draft-split {
@@ -13563,6 +13658,17 @@ button.git-log-row {
   border-radius: 12px;
   padding: 1.1rem 1.3rem;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+}
+
+.stats-header-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.stats-header-top .receipt-actions {
+  flex-shrink: 0;
+  padding-top: 0.15rem;
 }
 
 .stats-header-titles {

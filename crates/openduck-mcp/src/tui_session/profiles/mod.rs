@@ -406,6 +406,12 @@ pub(crate) fn user_home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn contains_ascii_word(haystack: &str, word: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part == word)
+}
+
 pub fn detect_approval_modal(bottom_lines: &[&str]) -> Option<String> {
     let joined = bottom_lines.join("\n");
     let lower = joined.to_ascii_lowercase();
@@ -463,6 +469,27 @@ pub fn detect_approval_modal(bottom_lines: &[&str]) -> Option<String> {
         "share analytics",
     ];
 
+    let has_explicit_yn_or_menu = lower.contains("[y/")
+        || lower.contains("(y/")
+        || lower.contains("yes/no")
+        || lower.contains("[yes/no]")
+        || lower.contains("1.")
+        || lower.contains("1)");
+
+    let has_idle_composer = bottom_lines.iter().rev().take(6).any(|line| {
+        let trimmed = line.trim();
+        let inner = trimmed
+            .trim_start_matches(['│', '|', '┃', ' '])
+            .trim_end_matches(['│', '|', '┃', '─', '━', ' ']);
+        matches!(inner, ">" | "❯" | "›")
+            || inner.starts_with("› Ask ")
+            || inner.starts_with("> Ask ")
+    });
+
+    if has_idle_composer && !has_explicit_yn_or_menu {
+        return None;
+    }
+
     let is_approval = approval_patterns.iter().any(|pat| lower.contains(pat))
         || (lower.contains("trust")
             && (lower.contains("folder")
@@ -470,12 +497,19 @@ pub fn detect_approval_modal(bottom_lines: &[&str]) -> Option<String> {
                 || lower.contains("author")
                 || lower.contains("file")
                 || lower.contains("workspace")
-                || lower.contains("repo")))
+                || lower.contains("repo"))
+            && (lower.contains('?')
+                || lower.contains("[y/")
+                || lower.contains("(y/")
+                || lower.contains("1.")
+                || lower.contains("1)")
+                || lower.contains("enter")))
         || (lower.contains("proceed")
             && (lower.contains('?') || lower.contains("[y/") || lower.contains("(y/")))
-        || (lower.contains("approve")
+        // Whole words: an agy mode hint says "auto-approved" beside "? for shortcuts".
+        || (contains_ascii_word(&lower, "approve")
             && (lower.contains('?') || lower.contains("[y/") || lower.contains("(y/")))
-        || (lower.contains("confirm")
+        || (contains_ascii_word(&lower, "confirm")
             && (lower.contains('?') || lower.contains("[y/") || lower.contains("(y/")));
 
     if is_approval {
@@ -563,19 +597,10 @@ pub fn suggested_approval_keys(screen_text: &str) -> Vec<String> {
         return keys;
     }
 
-    if lower.contains("[y/n") || lower.contains("(y/n") || lower.contains("yes/no") {
+    if lower.contains("[y/") || lower.contains("(y/") || lower.contains("yes/no") {
         vec!["y".to_string(), "Enter".to_string()]
-    } else if lower.contains("press enter")
-        || lower.contains("hit enter")
-        || lower.contains("enter to continue")
-        || lower.contains("enter to confirm")
-        || lower.contains("press any key")
-        || lower.contains("select a theme")
-        || lower.contains("choose a theme")
-    {
-        vec!["Enter".to_string()]
     } else {
-        vec!["y".to_string(), "Enter".to_string()]
+        vec!["Enter".to_string()]
     }
 }
 

@@ -1,7 +1,8 @@
 import { useTranslation } from 'react-i18next'
 import { useEffect, useRef, type KeyboardEvent, type ReactNode, type Ref } from 'react'
+import { Bot, Loader2, Send, User } from 'lucide-react'
 import type { SubtaskExpectedOutput, SubtaskSpec, TaskDraftMessage } from '@aaif/goose-hub-core'
-import { blankExpectedOutput, moveSubtask } from '../taskDraft.ts'
+import { blankExpectedOutput, isSplitTaskRequest, moveSubtask } from '../taskDraft.ts'
 
 const MENTION_CURSOR_SKIP_KEYS = new Set([
   'Escape',
@@ -19,9 +20,12 @@ export function TaskDraftChat({
   messages,
   input,
   drafting,
+  canSplit,
   onInput,
   onSend,
+  onSplit,
   textareaRef,
+  sectionRef,
   mentionPopover,
   mentionOpen,
   onMentionKeyDown,
@@ -30,9 +34,12 @@ export function TaskDraftChat({
   messages: TaskDraftMessage[]
   input: string
   drafting: boolean
+  canSplit: boolean
   onInput: (value: string, cursor: number) => void
   onSend: () => void
+  onSplit: () => void
   textareaRef: Ref<HTMLTextAreaElement>
+  sectionRef?: Ref<HTMLElement | null>
   mentionPopover: ReactNode
   mentionOpen: boolean
   onMentionKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean
@@ -48,34 +55,67 @@ export function TaskDraftChat({
   }, [messages, drafting])
 
   return (
-    <div className={`task-draft-chat${mentionOpen ? ' mention-open' : ''}`}>
+    <section
+      ref={sectionRef}
+      className={`task-draft-chat${mentionOpen ? ' mention-open' : ''}`}
+      aria-label={t('harness.draft.panel.draftTitle')}
+    >
       <div className="task-draft-chat-head">
-        <label className="form-label">{t('harness.draft.panel.draftTitle')}</label>
-        <p className="task-draft-hint">
-          {t('harness.draft.panel.draftHint')}
-        </p>
+        <div className="task-draft-avatar is-assistant" aria-hidden="true">
+          <Bot size={15} />
+        </div>
+        <div className="task-draft-chat-intro">
+          <h3 className="task-draft-title">{t('harness.draft.panel.draftTitle')}</h3>
+          <p className="task-draft-hint">{t('harness.draft.panel.draftHint')}</p>
+        </div>
       </div>
       <div className="task-draft-log" ref={logRef} role="log" aria-live="polite">
         {messages.length === 0 && !drafting && (
           <p className="task-draft-empty">{t('harness.draft.panel.empty')}</p>
         )}
-        {messages.map((message, index) => (
-          <div
-            className={`task-draft-msg ${message.role === 'assistant' ? 'is-assistant' : 'is-user'}`}
-            key={`${message.role}-${index}`}
-          >
-            <span className="task-draft-role">{message.role === 'assistant' ? t('harness.draft.panel.harness') : t('harness.draft.panel.you')}</span>
-            <p>{message.content}</p>
-          </div>
-        ))}
-        {drafting && <p className="task-draft-empty">{t('harness.draft.panel.drafting')}</p>}
+        {messages.map((message, index) => {
+          const isUser = message.role !== 'assistant'
+          const text = isSplitTaskRequest(message.content)
+            ? t('harness.draft.panel.splitRequest')
+            : message.content
+          return (
+            <article
+              className={`task-draft-row ${isUser ? 'is-user' : 'is-assistant'}`}
+              key={`${message.role}-${index}`}
+            >
+              <div className="task-draft-avatar" aria-hidden="true">
+                {isUser ? <User size={15} /> : <Bot size={15} />}
+              </div>
+              <div className="task-draft-bubble">
+                <span className="task-draft-role">
+                  {isUser ? t('harness.draft.panel.you') : t('harness.draft.panel.harness')}
+                </span>
+                <p>{text}</p>
+              </div>
+            </article>
+          )
+        })}
+        {drafting && (
+          <article className="task-draft-row is-assistant is-pending">
+            <div className="task-draft-avatar" aria-hidden="true">
+              <Bot size={15} />
+            </div>
+            <div className="task-draft-bubble">
+              <span className="task-draft-role">{t('harness.draft.panel.harness')}</span>
+              <p className="task-draft-pending-line">
+                <Loader2 size={14} className="spinning" aria-hidden="true" />
+                <span>{t('harness.draft.panel.drafting')}</span>
+              </p>
+            </div>
+          </article>
+        )}
       </div>
       <div className="task-draft-compose">
         <div className="task-draft-input">
           {mentionPopover}
           <textarea
             ref={textareaRef}
-            className="form-textarea"
+            className="form-textarea task-draft-textarea"
             rows={2}
             value={input}
             aria-label={t('harness.draft.panel.messageLabel')}
@@ -102,16 +142,31 @@ export function TaskDraftChat({
             }}
           />
         </div>
-        <button
-          type="button"
-          className="btn-primary"
-          onClick={onSend}
-          disabled={drafting || !input.trim()}
-        >
-          {drafting ? t('harness.draft.panel.drafting') : t('harness.draft.panel.send')}
-        </button>
+        <div className="task-draft-compose-bar">
+          <span className="task-draft-hint">{t('harness.draft.panel.enterHint')}</span>
+          <div className="task-draft-compose-actions">
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={onSplit}
+              disabled={drafting || !canSplit}
+            >
+              {t('harness.page.editor.split')}
+            </button>
+            <button
+              type="button"
+              className="send-button"
+              onClick={onSend}
+              disabled={drafting || !input.trim()}
+              aria-label={drafting ? t('harness.draft.panel.drafting') : t('harness.draft.panel.send')}
+              title={drafting ? t('harness.draft.panel.drafting') : t('harness.draft.panel.send')}
+            >
+              <Send size={16} />
+            </button>
+          </div>
+        </div>
       </div>
-    </div>
+    </section>
   )
 }
 

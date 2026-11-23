@@ -330,10 +330,10 @@
     "defaultMessage": "OpenDuck 要求使用者輸入前的最大代理回合數"
   },
   "costTracker.costUnavailable": {
-    "defaultMessage": "{model} 無可用的費用資料（輸入 {inputTokens} 個權杖，輸出 {outputTokens} 個權杖）"
+    "defaultMessage": "{model} 無可用的費用資料（輸入 {inputTokens} 個 token，輸出 {outputTokens} 個 token）"
   },
   "costTracker.inputOutputTooltip": {
-    "defaultMessage": "輸入：{inputTokens} 個權杖（{inputCost}）｜輸出：{outputTokens} 個權杖（{outputCost}）"
+    "defaultMessage": "輸入：{inputTokens} 個 token（{inputCost}）｜輸出：{outputTokens} 個 token（{outputCost}）"
   },
   "costTracker.pricingUnavailable": {
     "defaultMessage": "{model} 無可用的定價資料"
@@ -2043,7 +2043,7 @@
     "defaultMessage": "（估算）"
   },
   "messageUsageStats.firstToken": {
-    "defaultMessage": "首個權杖"
+    "defaultMessage": "首個 token"
   },
   "messageUsageStats.input": {
     "defaultMessage": "輸入"
@@ -2583,7 +2583,7 @@
     "defaultMessage": "所使用的提供者與模型"
   },
   "privacyInfoModal.collectSession": {
-    "defaultMessage": "工作階段指標（持續時間、互動次數、權杖用量）"
+    "defaultMessage": "工作階段指標（持續時間、互動次數、token 用量）"
   },
   "privacyInfoModal.collectVersion": {
     "defaultMessage": "OpenDuck 版本與安裝方式"
@@ -2796,7 +2796,7 @@
     "defaultMessage": "返回"
   },
   "providerConfigurationModal.huggingFaceOAuthDescription": {
-    "defaultMessage": "登入即可使用 Hugging Face 推論提供者，無需手動輸入 API 權杖。"
+    "defaultMessage": "登入即可使用 Hugging Face 推論提供者，無需手動輸入 API token。"
   },
   "providerConfigurationModal.oauthLoginFailed": {
     "defaultMessage": "OAuth 登入失敗：{error}"
@@ -3606,10 +3606,10 @@
     "defaultMessage": "金鑰會安全地儲存在金鑰鏈中"
   },
   "securityToggle.apiTokenDescription": {
-    "defaultMessage": "分類服務的驗證權杖"
+    "defaultMessage": "分類服務的驗證 token"
   },
   "securityToggle.apiTokenOptional": {
-    "defaultMessage": "API 權杖（選填）"
+    "defaultMessage": "API token（選填）"
   },
   "securityToggle.classificationEndpoint": {
     "defaultMessage": "分類端點"
@@ -3648,7 +3648,7 @@
     "defaultMessage": "輸入您 ML 分類服務的完整 URL（包含模型識別碼）"
   },
   "securityToggle.mlTokenDescription": {
-    "defaultMessage": "ML 服務的驗證權杖（例如 HuggingFace 權杖）"
+    "defaultMessage": "ML 服務的驗證 token（例如 HuggingFace token）"
   },
   "securityToggle.overrideNotice": {
     "defaultMessage": "此設定由您的組織管理，無法變更。"
@@ -4284,7 +4284,7 @@
     "defaultMessage": "中 - 適度思考"
   },
   "switchModelModal.claudeEnabled": {
-    "defaultMessage": "啟用 - 思考使用固定的權杖預算"
+    "defaultMessage": "啟用 - 思考使用固定的 token 預算"
   },
   "switchModelModal.couldNotContactProvider": {
     "defaultMessage": "無法連絡提供者"
@@ -4350,7 +4350,7 @@
     "defaultMessage": "選擇思考模式"
   },
   "switchModelModal.thinkingBudget": {
-    "defaultMessage": "思考預算（權杖）"
+    "defaultMessage": "思考預算（token）"
   },
   "switchModelModal.thinkingEffort": {
     "defaultMessage": "思考用力程度"

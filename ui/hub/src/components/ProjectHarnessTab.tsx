@@ -78,6 +78,7 @@ import {
   blankSubtask,
   calculateTaskMaxTurnsFromSubtasks,
   recalculateSubtasksTurns,
+  canRequestTaskSplit,
   shouldReplaceGeneratedTaskId,
   subtaskSaveErrorDescriptor as subtaskSaveError,
   subtasksForSave,
@@ -337,6 +338,7 @@ export function ProjectHarnessTab({
   const draftMentionPopoverRef = useRef<MentionPopoverHandle | null>(null)
   const taskPromptTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const draftTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const draftChatRef = useRef<HTMLElement | null>(null)
   const taskEditorRef = useRef<HTMLDivElement | null>(null)
   const imeEscapeUntilRef = useRef(0)
   const dismissedTaskMentionRef = useRef<DismissedMention | null>(null)
@@ -1370,12 +1372,15 @@ export function ProjectHarnessTab({
     if (!text) return
     const nextMessages: TaskDraftMessage[] = [...draftMessages, { role: 'user', content: text }]
     setDraftMessages(nextMessages)
-    setDraftInput('')
+    if (!textOverride) setDraftInput('')
     setTaskMentionPopover(prev =>
       prev.field === 'draft' ? { ...prev, isOpen: false } : prev,
     )
     setDrafting(true)
     setError('')
+    if (textOverride) {
+      draftChatRef.current?.scrollIntoView({ block: 'nearest' })
+    }
     try {
       const res = await api.draftProjectTask(selectedProjectSlug, {
         messages: nextMessages,
@@ -1386,6 +1391,9 @@ export function ProjectHarnessTab({
         const replaceId = shouldReplaceGeneratedTaskId(taskForm.id, Boolean(editingTaskId))
         setTaskForm(prev => applyTaskDraft(prev, res.draft!, { replaceId }))
         setTaskTagsInput((res.draft.tags ?? []).join(', '))
+        if (res.draft.largeTask && res.draft.subtasks.length >= 2) {
+          setTaskCreatorExpanded(prev => ({ ...prev, subtasks: true }))
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : pageMessage('harness.page.errors.draft'))
@@ -2557,9 +2565,12 @@ export function ProjectHarnessTab({
                   messages={draftMessages}
                   input={draftInput}
                   drafting={drafting}
+                  canSplit={canRequestTaskSplit(taskForm.prompt, draftMessages)}
                   onInput={handleDraftInput}
                   onSend={() => void handleSendDraft()}
+                  onSplit={() => void handleSendDraft(t('harness.draft.panel.splitRequest'))}
                   textareaRef={draftTextareaRef}
+                  sectionRef={draftChatRef}
                   mentionOpen={taskMentionPopover.isOpen && taskMentionPopover.field === 'draft'}
                   onMentionKeyDown={event => handleMentionMenuKeyDown(event, 'draft')}
                   onCursorActivity={(value, cursor) =>
@@ -2809,12 +2820,8 @@ export function ProjectHarnessTab({
                         <button
                           type="button"
                           className="btn-secondary btn-sm task-draft-split"
-                          onClick={() =>
-                            void handleSendDraft(
-                              `Break this into subtasks if it is a long-running task:\n\n${taskForm.prompt}`,
-                            )
-                          }
-                          disabled={drafting || !taskForm.prompt.trim()}
+                          onClick={() => void handleSendDraft(t('harness.draft.panel.splitRequest'))}
+                          disabled={drafting || !canRequestTaskSplit(taskForm.prompt, draftMessages)}
                         >
                           {drafting ? t('harness.page.editor.splitting') : t('harness.page.editor.split')}
                         </button>

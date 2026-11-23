@@ -536,6 +536,14 @@ fn latest_says_split(text: &str) -> bool {
     if latest_says_single(text) {
         return false;
     }
+    // Hub "Split long task" sends one of these exact chat lines. They must stay
+    // control phrases so the saved prompt is the task, not the button text.
+    let trimmed = text.trim();
+    if trimmed.eq_ignore_ascii_case("Split this into subtasks.")
+        || trimmed == "把这个任务拆成子任务。"
+    {
+        return true;
+    }
     let lower = text.to_lowercase();
     [
         "split",
@@ -1229,6 +1237,30 @@ mod tests {
         let draft = second.draft.expect("draft");
         assert!(!draft.large_task);
         assert!(draft.subtasks.is_empty());
+    }
+
+    #[test]
+    fn split_chat_turn_keeps_the_current_prompt() {
+        let current = TaskDraft {
+            id: "task-rename-helper".to_string(),
+            name: "Rename helper".to_string(),
+            category: Some("refactor".to_string()),
+            tags: Vec::new(),
+            prompt: "Rename the exported helper in src/lib.rs".to_string(),
+            max_turns: 20,
+            timeout_seconds: 240,
+            large_task: false,
+            complexity: "simple".to_string(),
+            reasoning: String::new(),
+            subtasks: Vec::new(),
+        };
+        for phrase in ["Split this into subtasks.", "把这个任务拆成子任务。"] {
+            let turn = heuristic_task_draft(&[user(phrase)], Some(&current), 500);
+            let draft = turn.draft.expect(phrase);
+            assert!(draft.large_task, "{phrase}");
+            assert!(draft.subtasks.len() >= 2, "{phrase}");
+            assert_eq!(draft.prompt, current.prompt, "{phrase}");
+        }
     }
 
     #[test]

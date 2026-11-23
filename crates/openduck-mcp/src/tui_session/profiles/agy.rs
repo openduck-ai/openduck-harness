@@ -244,15 +244,15 @@ impl AgentTuiProfile for AgyTuiProfile {
             .rposition(|line| is_horizontal_rule_line(line))?;
         let mut composer = lines[top + 1..bottom].iter();
         let first = composer.next()?.trim_start().strip_prefix('>')?;
-        Some(
-            std::iter::once(first)
-                .chain(composer.copied())
-                .map(str::trim)
-                .collect::<Vec<_>>()
-                .join("\n")
-                .trim()
-                .to_string(),
-        )
+        // Antigravity draws the active agent mode inside the composer. That hint
+        // is not typed text, so an idle pane stays ready for a new prompt.
+        let body = std::iter::once(first)
+            .chain(composer.copied())
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !is_agy_mode_hint(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(body)
     }
 
     fn current_transcript_offset(&self, cwd: &Path, _pid: u32, resume_id: Option<&str>) -> u64 {
@@ -309,6 +309,19 @@ pub struct AgyQuotaPool {
 pub struct AgyQuotaInfo {
     pub pools: Vec<AgyQuotaPool>,
     pub account_email: Option<String>,
+}
+
+fn is_agy_mode_hint(line: &str) -> bool {
+    let Some(label) = line.trim().strip_suffix("(shift+tab to cycle)") else {
+        return false;
+    };
+    matches!(
+        label.trim_end(),
+        "Auto mode: edits & safe commands auto-approved"
+            | "Plan mode: research & plan only"
+            | "Accept-edits mode: file edits auto-approved"
+            | "Best-of-N mode: fork into parallel arms and pick a winner"
+    )
 }
 
 const AGY_FETCH_MODELS_URL: &str =

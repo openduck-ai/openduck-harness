@@ -10,6 +10,26 @@ export function shouldReplaceGeneratedTaskId(id: string, editing: boolean): bool
   return !editing && /^task-\d{6}$/.test(id)
 }
 
+/** Short chat turns the draft heuristic treats as "split", without rewriting the prompt. */
+const SPLIT_TASK_REQUESTS = new Set(['split this into subtasks.', '把这个任务拆成子任务。'])
+
+export function isSplitTaskRequest(text: string): boolean {
+  return SPLIT_TASK_REQUESTS.has(text.trim().toLowerCase())
+}
+
+export function canRequestTaskSplit(
+  prompt: string,
+  messages: Array<{ role: string; content: string }>,
+): boolean {
+  if (prompt.trim()) return true
+  return messages.some(
+    message =>
+      message.role === 'user' &&
+      message.content.trim().length > 0 &&
+      !isSplitTaskRequest(message.content),
+  )
+}
+
 export function applyTaskDraft(
   form: ProjectTaskDefinition,
   draft: TaskDraft,

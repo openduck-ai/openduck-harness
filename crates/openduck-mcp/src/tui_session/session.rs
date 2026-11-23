@@ -454,7 +454,11 @@ impl TuiSessionHandle {
     }
 
     async fn wait_for_prompt_ready(&self) -> Result<()> {
-        let mut detector = QuiescenceDetector::new(Duration::from_millis(800));
+        // A finished pane does not change. QuiescenceDetector::observe stays false
+        // until it sees activity, so a follow-up prompt would burn the 10s budget.
+        let stability = Duration::from_millis(800);
+        let mut stable_screen: Option<String> = None;
+        let mut stable_since: Option<Instant> = None;
         let mut approved_screen = None;
         loop {
             let screen = self
@@ -466,18 +470,24 @@ impl TuiSessionHandle {
             *self.last_state.lock().await = state.clone();
             match state {
                 TuiPaneState::IdlePrompt => {
+                    if stable_screen.as_deref() != Some(screen.as_str()) {
+                        stable_screen = Some(screen.clone());
+                        stable_since = Some(Instant::now());
+                    }
+                    let settled = stable_since.is_some_and(|at| at.elapsed() >= stability);
                     let last_submission = *self.last_submission.lock().await;
-                    if last_submission.is_none()
-                        || (last_submission
-                            .is_some_and(|at| at.elapsed() >= Duration::from_secs(1))
-                            && detector.observe(&screen, true, false))
-                    {
+                    let ready = match last_submission {
+                        None => true,
+                        Some(at) => at.elapsed() >= Duration::from_secs(1) && settled,
+                    };
+                    if ready {
                         return Ok(());
                     }
                 }
                 TuiPaneState::Working { .. } => return Err(self.busy_error()),
                 TuiPaneState::WaitingApproval { prompt_snippet } => {
-                    detector.mark_activity();
+                    stable_screen = None;
+                    stable_since = None;
                     if !self.config.auto_approve {
                         return Err(anyhow!(
                             "Session '{}' is waiting for approval: {prompt_snippet}. Inspect with tui_agent_read or confirm with tui_agent_keys before sending a prompt",
@@ -505,7 +515,8 @@ impl TuiSessionHandle {
                     ));
                 }
                 TuiPaneState::Initializing => {
-                    detector.mark_activity();
+                    stable_screen = None;
+                    stable_since = None;
                 }
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

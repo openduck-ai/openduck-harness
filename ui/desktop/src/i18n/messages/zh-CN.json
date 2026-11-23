@@ -330,10 +330,10 @@
     "defaultMessage": "OpenDuck 请求用户输入前的最大 agent 轮次"
   },
   "costTracker.costUnavailable": {
-    "defaultMessage": "无法获取 {model} 的费用数据（输入 {inputTokens}、输出 {outputTokens} 令牌）"
+    "defaultMessage": "无法获取 {model} 的费用数据（输入 {inputTokens}、输出 {outputTokens} token）"
   },
   "costTracker.inputOutputTooltip": {
-    "defaultMessage": "输入：{inputTokens} 令牌（{inputCost}）| 输出：{outputTokens} 令牌（{outputCost}）"
+    "defaultMessage": "输入：{inputTokens} token（{inputCost}）| 输出：{outputTokens} token（{outputCost}）"
   },
   "costTracker.pricingUnavailable": {
     "defaultMessage": "无法获取 {model} 的定价数据"
@@ -2043,7 +2043,7 @@
     "defaultMessage": "（估算）"
   },
   "messageUsageStats.firstToken": {
-    "defaultMessage": "首个令牌"
+    "defaultMessage": "首个 token"
   },
   "messageUsageStats.input": {
     "defaultMessage": "输入"
@@ -2220,10 +2220,10 @@
     "defaultMessage": "防止模型被交换到磁盘"
   },
   "modelSettingsPanel.maxOutputTokens": {
-    "defaultMessage": "最大输出令牌"
+    "defaultMessage": "最大输出 token"
   },
   "modelSettingsPanel.maxOutputTokensDescription": {
-    "defaultMessage": "生成令牌上限"
+    "defaultMessage": "生成 token 上限"
   },
   "modelSettingsPanel.minP": {
     "defaultMessage": "Min P"
@@ -2247,7 +2247,7 @@
     "defaultMessage": "重复窗口"
   },
   "modelSettingsPanel.repeatWindowDescription": {
-    "defaultMessage": "回看的令牌数"
+    "defaultMessage": "回看的 token 数"
   },
   "modelSettingsPanel.repetitionPenalty": {
     "defaultMessage": "重复惩罚"
@@ -2583,7 +2583,7 @@
     "defaultMessage": "使用的提供商和模型"
   },
   "privacyInfoModal.collectSession": {
-    "defaultMessage": "会话指标（时长、交互次数、令牌用量）"
+    "defaultMessage": "会话指标（时长、交互次数、token 用量）"
   },
   "privacyInfoModal.collectVersion": {
     "defaultMessage": "OpenDuck 版本和安装方式"
@@ -2796,7 +2796,7 @@
     "defaultMessage": "返回"
   },
   "providerConfigurationModal.huggingFaceOAuthDescription": {
-    "defaultMessage": "登录后即可使用 Hugging Face Inference Providers，而无需手动输入 API 令牌。"
+    "defaultMessage": "登录后即可使用 Hugging Face Inference Providers，而无需手动输入 API token。"
   },
   "providerConfigurationModal.oauthLoginFailed": {
     "defaultMessage": "OAuth 登录失败：{error}"
@@ -3606,10 +3606,10 @@
     "defaultMessage": "密钥已安全地存储在系统密钥库中"
   },
   "securityToggle.apiTokenDescription": {
-    "defaultMessage": "分类服务的认证令牌"
+    "defaultMessage": "分类服务的认证 token"
   },
   "securityToggle.apiTokenOptional": {
-    "defaultMessage": "API 令牌（可选）"
+    "defaultMessage": "API token（可选）"
   },
   "securityToggle.classificationEndpoint": {
     "defaultMessage": "分类端点"
@@ -3648,7 +3648,7 @@
     "defaultMessage": "输入你的机器学习分类服务的完整 URL（含模型标识符）"
   },
   "securityToggle.mlTokenDescription": {
-    "defaultMessage": "机器学习服务的认证令牌（例如 HuggingFace token）"
+    "defaultMessage": "机器学习服务的认证 token（例如 HuggingFace token）"
   },
   "securityToggle.overrideNotice": {
     "defaultMessage": "此设置由你的组织管理，无法更改。"
@@ -4284,7 +4284,7 @@
     "defaultMessage": "中 - 适度思考"
   },
   "switchModelModal.claudeEnabled": {
-    "defaultMessage": "启用 - 固定思考令牌预算"
+    "defaultMessage": "启用 - 固定思考 token 预算"
   },
   "switchModelModal.couldNotContactProvider": {
     "defaultMessage": "无法连接提供商"
@@ -4350,7 +4350,7 @@
     "defaultMessage": "选择思考模式"
   },
   "switchModelModal.thinkingBudget": {
-    "defaultMessage": "思考预算（令牌）"
+    "defaultMessage": "思考预算（token）"
   },
   "switchModelModal.thinkingEffort": {
     "defaultMessage": "思考努力"
