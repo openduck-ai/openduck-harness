@@ -10061,6 +10061,27 @@ textarea {
 
 .task-draft-chat-intro {
   min-width: 0;
+  flex: 1;
+}
+
+.task-draft-agent {
+  margin-left: auto;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.task-draft-agent-select {
+  background: var(--bg-input);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  padding: 0.25rem 0.4rem;
+  max-width: 11rem;
 }
 
 .task-draft-title {

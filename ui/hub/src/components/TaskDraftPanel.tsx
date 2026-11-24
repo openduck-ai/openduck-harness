@@ -16,11 +16,20 @@ const MENTION_CURSOR_SKIP_KEYS = new Set([
   'Meta',
 ])
 
+const DRAFT_AGENTS = [
+  { id: 'codex', labelKey: 'harness.draft.panel.agentCodex' },
+  { id: 'grok', labelKey: 'harness.draft.panel.agentGrok' },
+  { id: 'agy', labelKey: 'harness.draft.panel.agentAgy' },
+  { id: 'claude', labelKey: 'harness.draft.panel.agentClaude' },
+] as const
+
 export function TaskDraftChat({
   messages,
   input,
   drafting,
   canSplit,
+  agent,
+  onAgent,
   onInput,
   onSend,
   onSplit,
@@ -35,6 +44,8 @@ export function TaskDraftChat({
   input: string
   drafting: boolean
   canSplit: boolean
+  agent: string
+  onAgent: (agent: string) => void
   onInput: (value: string, cursor: number) => void
   onSend: () => void
   onSplit: () => void
@@ -68,6 +79,23 @@ export function TaskDraftChat({
           <h3 className="task-draft-title">{t('harness.draft.panel.draftTitle')}</h3>
           <p className="task-draft-hint">{t('harness.draft.panel.draftHint')}</p>
         </div>
+        <label className="task-draft-agent">
+          <span>{t('harness.draft.panel.drafter')}</span>
+          <select
+            className="task-draft-agent-select"
+            value={agent}
+            disabled={drafting}
+            aria-label={t('harness.draft.panel.drafter')}
+            onChange={event => onAgent(event.target.value)}
+          >
+            <option value="">{t('harness.draft.panel.drafterModel')}</option>
+            {DRAFT_AGENTS.map(item => (
+              <option key={item.id} value={item.id}>
+                {t(item.labelKey)}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
       <div className="task-draft-log" ref={logRef} role="log" aria-live="polite">
         {messages.length === 0 && !drafting && (
@@ -104,7 +132,16 @@ export function TaskDraftChat({
               <span className="task-draft-role">{t('harness.draft.panel.harness')}</span>
               <p className="task-draft-pending-line">
                 <Loader2 size={14} className="spinning" aria-hidden="true" />
-                <span>{t('harness.draft.panel.drafting')}</span>
+                <span>
+                  {agent
+                    ? t('harness.draft.panel.draftingWith', {
+                        agent: t(
+                          DRAFT_AGENTS.find(item => item.id === agent)?.labelKey ??
+                            'harness.draft.panel.drafterModel',
+                        ),
+                      })
+                    : t('harness.draft.panel.drafting')}
+                </span>
               </p>
             </div>
           </article>

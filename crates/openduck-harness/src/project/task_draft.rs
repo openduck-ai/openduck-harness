@@ -129,6 +129,110 @@ pub fn heuristic_task_draft(
     }
 }
 
+/// Who produces a task draft. An empty agent uses the project model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskDraftDrafter {
+    Model,
+    Tui(&'static str),
+}
+
+/// Maps a request agent to the model path or a supported TUI CLI kind.
+pub fn task_draft_drafter(agent: Option<&str>) -> Result<TaskDraftDrafter> {
+    let Some(raw) = agent.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(TaskDraftDrafter::Model);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "codex" | "openai-codex" => Ok(TaskDraftDrafter::Tui("codex")),
+        "grok" | "grok-build" => Ok(TaskDraftDrafter::Tui("grok")),
+        "agy" | "antigravity" => Ok(TaskDraftDrafter::Tui("agy")),
+        "claude" | "claude-code" => Ok(TaskDraftDrafter::Tui("claude")),
+        other => Err(anyhow!(
+            "Unsupported draft agent '{other}'. Choose codex, grok, agy, or claude."
+        )),
+    }
+}
+
+/// Prefix for a draft TUI session. The server appends a timestamp so each chat
+/// gets its own tmux session.
+pub fn task_draft_session_name(slug: &str, agent: &str) -> String {
+    let filtered: String = slug
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+        .take(48)
+        .collect();
+    let slug = if filtered.is_empty() {
+        "project"
+    } else {
+        filtered.as_str()
+    };
+    format!("taskdraft_{agent}_{slug}")
+}
+
+/// Prompt for a TUI agent that must return the draft JSON and leave the repo untouched.
+///
+/// A continuing session only receives the latest user turn. A new session receives
+/// the schema and the whole chat.
+pub fn tui_task_draft_prompt(
+    messages: &[TaskDraftMessage],
+    current: Option<&TaskDraft>,
+    max_turns_limit: usize,
+    continuing: bool,
+) -> String {
+    let mut prompt = String::from(
+        "Draft this project task. Do not modify the repository, do not run commands, and do not write files. Reply with ONLY the JSON object from the schema.\n\n",
+    );
+    if continuing {
+        prompt.push_str(
+            "Use the same JSON schema as before. A long run has at least two subtasks. A focused change has an empty subtasks array and largeTask set to false.\n\n",
+        );
+        if let Some(last) = messages
+            .iter()
+            .rev()
+            .find(|message| message.role.eq_ignore_ascii_case("user"))
+        {
+            prompt.push_str("### Latest user message\n");
+            prompt.push_str(last.content.trim());
+            prompt.push_str("\n\n");
+        }
+    } else {
+        prompt.push_str(&draft_system_prompt(max_turns_limit));
+        prompt.push_str("\n\n### Conversation\n");
+        for message in messages {
+            let role = if message.role.eq_ignore_ascii_case("assistant") {
+                "Assistant"
+            } else {
+                "User"
+            };
+            prompt.push_str(&format!("{role}: {}\n\n", message.content.trim()));
+        }
+    }
+    if let Some(current) = current {
+        if let Ok(json) = serde_json::to_string_pretty(current) {
+            prompt.push_str("### Current draft\n```json\n");
+            prompt.push_str(&json);
+            prompt.push_str("\n```\n");
+        }
+    }
+    prompt
+}
+
+/// Parses a TUI agent's reply. Prose that is not JSON stays as the chat reply
+/// and does not invent a draft.
+pub fn task_draft_from_tui_text(raw: &str, max_turns_limit: usize) -> Result<TaskDraftTurn> {
+    let cleaned = strip_ansi_sequences(raw).replace('\r', "\n");
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("TUI agent returned an empty draft"));
+    }
+    match parse_model_task_draft(trimmed, max_turns_limit) {
+        Ok(turn) => Ok(turn),
+        Err(_) => {
+            let reply = trimmed.chars().take(32_000).collect::<String>();
+            Ok(TaskDraftTurn { reply, draft: None })
+        }
+    }
+}
+
 pub fn draft_system_prompt(max_turns_limit: usize) -> String {
     let limit = max_turns_limit.max(1);
     format!(
@@ -188,9 +292,29 @@ Output ONLY a JSON object:
 /// Parses the model's JSON draft. Invalid JSON is an error so the caller can
 /// fall back to the heuristic.
 pub fn parse_model_task_draft(raw: &str, max_turns_limit: usize) -> Result<TaskDraftTurn> {
-    let clean = extract_json_object(raw);
-    let parsed: ModelEnvelope =
-        serde_json::from_str(&clean).map_err(|err| anyhow!("draft JSON: {err}"))?;
+    let mut last_err: Option<anyhow::Error> = None;
+    for candidate in json_candidates(raw).into_iter().rev() {
+        for attempt in [
+            candidate.clone(),
+            repair_wrapped_json_strings(&strip_tui_box_borders(&candidate)),
+        ] {
+            match serde_json::from_str::<ModelEnvelope>(&attempt) {
+                Ok(parsed) => match parse_model_envelope(parsed, max_turns_limit) {
+                    Ok(turn) => return Ok(turn),
+                    Err(err) => last_err = Some(err),
+                },
+                Err(err) => {
+                    if last_err.is_none() {
+                        last_err = Some(anyhow!("draft JSON: {err}"));
+                    }
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("draft JSON: no JSON object found")))
+}
+
+fn parse_model_envelope(parsed: ModelEnvelope, max_turns_limit: usize) -> Result<TaskDraftTurn> {
     let loose = parsed.draft.clone().or_else(|| parsed.as_loose_draft());
     let reply = parsed.reply.unwrap_or_default().trim().to_string();
     let Some(loose) = loose else {
@@ -1013,9 +1137,17 @@ fn loose_output(output: LooseOutput) -> Option<SubtaskExpectedOutput> {
             return None;
         };
     }
+    let kind = loose
+        .kind
+        .map(|kind| kind.trim().to_ascii_lowercase())
+        .map(|kind| match kind.as_str() {
+            "file" if file_path.is_none() => "note".to_string(),
+            "command" if command.is_none() => "note".to_string(),
+            _ => kind,
+        });
     Some(SubtaskExpectedOutput {
         description,
-        kind: loose.kind.map(|kind| kind.trim().to_ascii_lowercase()),
+        kind,
         command,
         expected_exit_code: loose.expected_exit_code,
         expected_stdout: loose
@@ -1030,23 +1162,159 @@ fn loose_output(output: LooseOutput) -> Option<SubtaskExpectedOutput> {
     })
 }
 
-fn extract_json_object(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let fenced = trimmed
-        .strip_prefix("```json")
-        .or_else(|| trimmed.strip_prefix("```JSON"))
-        .or_else(|| trimmed.strip_prefix("```"))
-        .and_then(|rest| rest.strip_suffix("```"))
-        .map(str::trim);
-    let candidate = fenced.unwrap_or(trimmed);
-    if let (Some(start), Some(end)) = (candidate.find('{'), candidate.rfind('}')) {
-        if start < end {
-            if let Some(slice) = candidate.get(start..=end) {
-                return slice.to_string();
+fn strip_ansi_sequences(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\x1b' {
+            out.push(ch);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('[') => {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
             }
+            Some(']') => {
+                chars.next();
+                while let Some(next) = chars.next() {
+                    if next == '\x07' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            Some(_) => {
+                chars.next();
+            }
+            None => {}
         }
     }
-    candidate.to_string()
+    out
+}
+
+fn strip_tui_box_borders(raw: &str) -> String {
+    raw.lines()
+        .map(|line| {
+            let trimmed = line.trim();
+            let without_left = trimmed
+                .strip_prefix('│')
+                .or_else(|| trimmed.strip_prefix('┃'))
+                .map(str::trim_start)
+                .unwrap_or(line);
+            without_left
+                .trim_end()
+                .strip_suffix('│')
+                .or_else(|| without_left.trim_end().strip_suffix('┃'))
+                .map(str::trim_end)
+                .unwrap_or(without_left)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn repair_wrapped_json_strings(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 16);
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in raw.chars() {
+        if in_string {
+            if escaped {
+                escaped = false;
+                out.push(ch);
+                continue;
+            }
+            match ch {
+                '\\' => {
+                    escaped = true;
+                    out.push(ch);
+                }
+                '"' => {
+                    in_string = false;
+                    out.push(ch);
+                }
+                '\n' => out.push(' '),
+                '\r' => {}
+                '\t' => out.push_str("\\t"),
+                _ => out.push(ch),
+            }
+        } else {
+            if ch == '"' {
+                in_string = true;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn json_candidates(raw: &str) -> Vec<String> {
+    let mut candidates = Vec::new();
+    let trimmed = raw.trim();
+
+    let mut pos = 0;
+    while let Some(open_rel) = trimmed[pos..].find("```") {
+        let fence_start = pos + open_rel + 3;
+        let after_lang = trimmed[fence_start..]
+            .find('\n')
+            .map(|idx| fence_start + idx + 1)
+            .unwrap_or(fence_start);
+        if let Some(close_rel) = trimmed[after_lang..].find("```") {
+            let block = trimmed[after_lang..after_lang + close_rel].trim();
+            if block.starts_with('{') {
+                candidates.push(block.to_string());
+            }
+            pos = after_lang + close_rel + 3;
+        } else {
+            break;
+        }
+    }
+
+    let mut depth = 0usize;
+    let mut start: Option<usize> = None;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (idx, ch) in trimmed.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => {
+                if depth == 0 {
+                    start = Some(idx);
+                }
+                depth += 1;
+            }
+            '}' => {
+                if depth > 0 {
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Some(s) = start.take() {
+                            candidates.push(trimmed[s..=idx].to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    candidates
 }
 
 #[derive(Debug, Deserialize)]
@@ -1288,6 +1556,57 @@ mod tests {
     }
 
     #[test]
+    fn draft_agent_accepts_tui_aliases_and_rejects_custom() {
+        assert_eq!(task_draft_drafter(None).unwrap(), TaskDraftDrafter::Model);
+        assert_eq!(
+            task_draft_drafter(Some("  ")).unwrap(),
+            TaskDraftDrafter::Model
+        );
+        assert_eq!(
+            task_draft_drafter(Some("OpenAI-Codex")).unwrap(),
+            TaskDraftDrafter::Tui("codex")
+        );
+        assert_eq!(
+            task_draft_drafter(Some("antigravity")).unwrap(),
+            TaskDraftDrafter::Tui("agy")
+        );
+        assert!(task_draft_drafter(Some("custom")).is_err());
+    }
+
+    #[test]
+    fn tui_prompt_forbids_edits_and_follow_up_drops_older_turns() {
+        let messages = vec![
+            user("Add GPS notifications"),
+            TaskDraftMessage {
+                role: "assistant".to_string(),
+                content: "Which module?".to_string(),
+            },
+            user("The mobile alert module"),
+        ];
+        let first = tui_task_draft_prompt(&messages, None, 500, false);
+        assert!(first.contains("Do not modify the repository"));
+        assert!(first.contains("Add GPS notifications"));
+        assert!(first.contains("largeTask"));
+        assert_eq!(
+            task_draft_session_name("asr 1606", "codex"),
+            "taskdraft_codex_asr1606"
+        );
+
+        let next = tui_task_draft_prompt(&messages, None, 500, true);
+        assert!(next.contains("The mobile alert module"));
+        assert!(!next.contains("Add GPS notifications"));
+        assert!(next.contains("Do not modify the repository"));
+    }
+
+    #[test]
+    fn tui_prose_does_not_invent_a_draft() {
+        let turn = task_draft_from_tui_text("I need the module name first.", 500).unwrap();
+        assert!(turn.draft.is_none());
+        assert!(turn.reply.contains("module name"));
+        assert!(task_draft_from_tui_text("  ", 500).is_err());
+    }
+
+    #[test]
     fn model_can_answer_without_a_draft() {
         let turn = parse_model_task_draft(
             r#"{"reply":"Which module should change?","draft":null}"#,
@@ -1296,5 +1615,70 @@ mod tests {
         .unwrap();
         assert!(turn.draft.is_none());
         assert!(turn.reply.contains("Which module"));
+    }
+
+    #[test]
+    fn tui_scrollback_prefers_latest_json_over_echoed_prompt_and_current_draft() {
+        let raw = concat!(
+            "\x1b[32m> Draft this project task.\x1b[0m\n",
+            "Output ONLY a JSON object:\n",
+            "{ \"reply\": \"<short chat reply>\", \"draft\": null or { \"id\": \"<id>\" } }\n",
+            "### Current draft\n```json\n",
+            "{\"id\":\"task-old\",\"name\":\"Old task\",\"prompt\":\"Old prompt\",\"maxTurns\":20,\"timeoutSeconds\":240,\"largeTask\":false,\"complexity\":\"simple\",\"reasoning\":\"\",\"subtasks\":[]}\n",
+            "```\n\n",
+            "Here is the updated draft:\n",
+            "```json\n",
+            "{\"reply\":\"Updated the task.\",\"draft\":{\"id\":\"task-new\",\"name\":\"New task\",\"prompt\":\"Fix the parser\",\"maxTurns\":25,\"timeoutSeconds\":300,\"largeTask\":false,\"complexity\":\"simple\",\"reasoning\":\"Focused fix.\",\"subtasks\":[]}}\n",
+            "```\n",
+            "Let me know if you want changes.\n"
+        );
+        let turn = task_draft_from_tui_text(raw, 500).unwrap();
+        assert_eq!(turn.reply, "Updated the task.");
+        let draft = turn.draft.expect("draft");
+        assert_eq!(draft.id, "task-new");
+        assert_eq!(draft.prompt, "Fix the parser");
+    }
+
+    #[test]
+    fn tui_normalizes_incomplete_file_or_command_outputs_to_note() {
+        let raw = r#"{"reply":"Split.","draft":{"id":"task-x","name":"X","prompt":"Do X","largeTask":true,"subtasks":[{"title":"Step 1","description":"Check file","expectedOutputs":[{"description":"file updated","kind":"file"}]},{"title":"Step 2","description":"Run check","expectedOutputs":[{"description":"tests pass","kind":"command"}]}]}}"#;
+        let turn = task_draft_from_tui_text(raw, 500).unwrap();
+        let draft = turn.draft.expect("draft");
+        assert_eq!(
+            draft.subtasks[0].expected_outputs.as_ref().unwrap()[0]
+                .kind
+                .as_deref(),
+            Some("note")
+        );
+        assert_eq!(
+            draft.subtasks[1].expected_outputs.as_ref().unwrap()[0]
+                .kind
+                .as_deref(),
+            Some("note")
+        );
+    }
+
+    #[test]
+    fn tui_wrapped_and_boxed_json_still_parses_draft() {
+        let raw = concat!(
+            "│ {\"reply\": \"Drafted a\n",
+            "│ focused fix.\", \"draft\": {\"id\": \"task-wrap\", \"name\": \"Wrap\n",
+            "│ test\", \"prompt\": \"Fix the\n",
+            "│ wrapped line handling\", \"maxTurns\": 20, \"timeoutSeconds\": 240, \"largeTask\": false, \"complexity\": \"simple\", \"reasoning\": \"Small fix.\", \"subtasks\": []}} │\n"
+        );
+        let turn = task_draft_from_tui_text(raw, 500).unwrap();
+        assert_eq!(turn.reply, "Drafted a focused fix.");
+        let draft = turn.draft.expect("draft");
+        assert_eq!(draft.id, "task-wrap");
+        assert_eq!(draft.name, "Wrap test");
+        assert_eq!(draft.prompt, "Fix the wrapped line handling");
+    }
+
+    #[test]
+    fn tui_long_prose_reply_is_not_truncated_at_4000_chars() {
+        let long_reply = "a".repeat(5_000);
+        let turn = task_draft_from_tui_text(&long_reply, 500).unwrap();
+        assert!(turn.draft.is_none());
+        assert_eq!(turn.reply.len(), 5_000);
     }
 }

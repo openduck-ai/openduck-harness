@@ -1248,12 +1248,20 @@ export interface TaskDraft {
 export interface ProjectTaskDraftRequest {
   messages: TaskDraftMessage[]
   current?: TaskDraft
+  /** TUI CLI kind. Omit to draft with the project model. */
+  agent?: 'codex' | 'grok' | 'agy' | 'claude' | string
+  /** Session returned by the previous TUI draft turn. */
+  sessionId?: string
 }
 
 export interface ProjectTaskDraftResponse {
   reply: string
-  source: 'model' | 'heuristic' | string
+  source: 'model' | 'heuristic' | 'tui' | string
   draft?: TaskDraft | null
+  sessionId?: string | null
+  agent?: string | null
+  /** Present when the selected TUI agent did not produce a draft. */
+  warning?: string | null
 }
 
 // ---------------- SSE Real-Time Event Types ----------------

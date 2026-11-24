@@ -363,6 +363,17 @@ test('REST client drafts a project task from the chat', async () => {
     assert.equal(drafted.reply, 'Split into two subtasks.')
     assert.equal(drafted.draft?.id, 'task-gps')
     assert.equal(timeoutSignal ?? null, null)
+
+    timeoutSignal = undefined
+    await createApi('http://host', 'secret').draftProjectTask('my-proj', {
+      messages: [{ role: 'user', content: 'Split the GPS work' }],
+      agent: 'codex',
+      sessionId: 'taskdraft_codex_my-proj',
+    })
+    assert.equal(timeoutSignal ?? null, null)
+    const tuiBody = await request!.text()
+    assert.match(tuiBody, /"agent":"codex"/)
+    assert.match(tuiBody, /taskdraft_codex_my-proj/)
   } finally {
     globalThis.fetch = originalFetch
   }

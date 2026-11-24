@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, RwLock};
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use axum::{
@@ -17,8 +18,10 @@ use openduck_harness::eval::{
 use openduck_harness::policy::adapters::EchoPolicy;
 use openduck_harness::project::{
     compose_dynamic_run_prompt, draft_system_prompt, heuristic_task_draft, parse_model_task_draft,
-    resolve_task_providers, ProjectHarnessConfig, ProjectTaskDefinition, ProjectTaskStore,
-    ProjectTaskSummary, ResolvedTaskProviders, TaskDraft, TaskDraftMessage, TaskProviderRequest,
+    resolve_task_providers, task_draft_drafter, task_draft_from_tui_text, task_draft_session_name,
+    tui_task_draft_prompt, ProjectHarnessConfig, ProjectTaskDefinition, ProjectTaskStore,
+    ProjectTaskSummary, ResolvedTaskProviders, TaskDraft, TaskDraftDrafter, TaskDraftMessage,
+    TaskDraftTurn, TaskProviderRequest,
 };
 use openduck_harness::replay::{Cassette, ReplayPolicy};
 use openduck_harness::runtime::{AgentHarness, HistoryFollowUp};
@@ -244,6 +247,12 @@ pub struct ProjectTaskDraftRequest {
     /// The form the user is editing, so a follow-up can revise it.
     #[serde(default)]
     pub current: Option<TaskDraft>,
+    /// TUI CLI kind (`codex`, `grok`, `agy`, `claude`). Empty uses the project model.
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// Session from the previous TUI draft turn. A new chat omits it.
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -253,6 +262,14 @@ pub struct ProjectTaskDraftResponse {
     pub source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<TaskDraft>,
+    /// Live TUI session to send with the next draft turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Set when the chosen TUI agent did not produce a draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -2502,10 +2519,247 @@ async fn draft_with_model(
     parse_model_task_draft(&text, max_turns_limit)
 }
 
+const TUI_DRAFT_WAIT: Duration = Duration::from_secs(300);
+
+fn draft_response(
+    turn: TaskDraftTurn,
+    source: &str,
+    session_id: Option<String>,
+    agent: Option<String>,
+    warning: Option<String>,
+) -> ProjectTaskDraftResponse {
+    ProjectTaskDraftResponse {
+        reply: turn.reply,
+        source: source.to_string(),
+        draft: turn.draft,
+        session_id,
+        agent,
+        warning,
+    }
+}
+
+fn draft_session_is_reusable(
+    record: &crate::control::tui_management::TuiSessionRecord,
+    slug: &str,
+    agent: &str,
+) -> bool {
+    record.agent_kind.eq_ignore_ascii_case(agent)
+        && record
+            .created_by_project_id
+            .as_deref()
+            .is_none_or(|project| project == slug)
+        && !matches!(
+            record.lifecycle_state.as_str(),
+            "stopping" | "stopped" | "reclaimed"
+        )
+}
+
+async fn reusable_draft_session(
+    service: &crate::control::tui_management::TuiManagementService,
+    id_or_name: &str,
+    slug: &str,
+    agent: &str,
+) -> Option<crate::control::tui_management::TuiSessionRecord> {
+    let record = service
+        .get_session_record(id_or_name)
+        .await
+        .ok()
+        .flatten()?;
+    if !draft_session_is_reusable(&record, slug, agent) {
+        return None;
+    }
+    service
+        .session_manager
+        .get_session(&record.session_name)
+        .await
+        .ok()?;
+    Some(record)
+}
+
+fn tui_turn_text(turn: &openduck_mcp::tui_session::TuiTurnResult) -> &str {
+    if !turn.response.trim().is_empty() {
+        turn.response.as_str()
+    } else {
+        turn.screen_snapshot.as_str()
+    }
+}
+
+async fn draft_with_tui_agent(
+    slug: &str,
+    root: &std::path::Path,
+    agent: &str,
+    session_id: Option<&str>,
+    messages: &[TaskDraftMessage],
+    current: Option<&TaskDraft>,
+    max_turns_limit: usize,
+) -> Result<(TaskDraftTurn, Option<String>)> {
+    use crate::control::tui_management::TuiManagementService;
+
+    let service = TuiManagementService::global().await;
+    draft_with_tui_service(
+        &service,
+        slug,
+        root,
+        agent,
+        session_id,
+        messages,
+        current,
+        max_turns_limit,
+    )
+    .await
+}
+
+pub async fn draft_with_tui_service(
+    service: &crate::control::tui_management::TuiManagementService,
+    slug: &str,
+    root: &std::path::Path,
+    agent: &str,
+    session_id: Option<&str>,
+    messages: &[TaskDraftMessage],
+    current: Option<&TaskDraft>,
+    max_turns_limit: usize,
+) -> Result<(TaskDraftTurn, Option<String>)> {
+    use openduck_mcp::tui_session::TuiPaneState;
+
+    let requested = session_id.map(str::trim).filter(|id| !id.is_empty());
+    let mut continuing = false;
+    let record = if let Some(id) = requested {
+        if let Some(found) = reusable_draft_session(service, id, slug, agent).await {
+            continuing = true;
+            found
+        } else {
+            start_draft_session(service, slug, root, agent).await?
+        }
+    } else {
+        start_draft_session(service, slug, root, agent).await?
+    };
+
+    let prompt = tui_task_draft_prompt(messages, current, max_turns_limit, continuing);
+    let turn = match service
+        .send_prompt(&record.session_name, &prompt, true, TUI_DRAFT_WAIT, None)
+        .await
+    {
+        Ok(turn) => turn,
+        Err(err) => {
+            if !continuing {
+                let _ = service
+                    .stop_session(&record.session_name, Some("task_draft_failed"))
+                    .await;
+            }
+            return Err(err);
+        }
+    };
+
+    let result = match &turn.state {
+        TuiPaneState::QuotaExceeded { message } => {
+            Err(anyhow!("TUI agent {agent} quota exceeded: {message}"))
+        }
+        TuiPaneState::WaitingApproval { prompt_snippet } => Err(anyhow!(
+            "TUI agent {agent} is waiting for approval: {prompt_snippet}"
+        )),
+        TuiPaneState::Working { status_line } => {
+            let detail = status_line
+                .as_deref()
+                .map(|line| format!(" ({line})"))
+                .unwrap_or_default();
+            Err(anyhow!(
+                "TUI agent {agent} timed out before finishing the draft{detail}"
+            ))
+        }
+        TuiPaneState::Exited { exit_code } => {
+            match task_draft_from_tui_text(tui_turn_text(&turn), max_turns_limit) {
+                Ok(parsed) if parsed.draft.is_some() => return Ok((parsed, None)),
+                _ => Err(anyhow!(
+                    "TUI agent {agent} exited before completing the draft (exit code: {exit_code:?})"
+                )),
+            }
+        }
+        TuiPaneState::IdlePrompt | TuiPaneState::Initializing => {
+            task_draft_from_tui_text(tui_turn_text(&turn), max_turns_limit)
+                .map(|parsed| (parsed, Some(record.session_name.clone())))
+        }
+    };
+
+    if result.is_err() && !continuing {
+        let _ = service
+            .stop_session(&record.session_name, Some("task_draft_failed"))
+            .await;
+    }
+    result
+}
+
+async fn start_draft_session(
+    service: &crate::control::tui_management::TuiManagementService,
+    slug: &str,
+    root: &std::path::Path,
+    agent: &str,
+) -> Result<crate::control::tui_management::TuiSessionRecord> {
+    use crate::control::tui_management::StartManagedSessionRequest;
+
+    let session_name = format!(
+        "{}_{}",
+        task_draft_session_name(slug, agent),
+        chrono::Utc::now().timestamp_millis()
+    );
+    let (record, _) = service
+        .start_session(StartManagedSessionRequest {
+            agent: agent.to_string(),
+            cwd: root.to_path_buf(),
+            model: None,
+            effort: None,
+            auto_approve: Some(true),
+            resume_id: None,
+            initial_prompt: None,
+            session_name: Some(session_name),
+            extra_args: None,
+            proxy_mode: None,
+            proxy_id: None,
+            https_proxy: None,
+            account_id: None,
+            idle_timeout_mins: Some(30),
+            exited_retention_mins: None,
+            project_slug: Some(slug.to_string()),
+            task_id: None,
+            run_id: None,
+            subtask_id: None,
+            creation_source: Some("task_draft".to_string()),
+        })
+        .await?;
+    if agent.eq_ignore_ascii_case("agy") {
+        if let Ok(handle) = service
+            .session_manager
+            .get_session(&record.session_name)
+            .await
+        {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+            while tokio::time::Instant::now() < deadline {
+                if let Ok(read) = handle.read_state(Some(40), true).await {
+                    if !read.screen_snapshot.contains("Antigravity CLI")
+                        || (read.screen_snapshot.contains("? for shortcuts")
+                            && (read.screen_snapshot.contains("auto ·")
+                                || read.screen_snapshot.contains("(Google AI")))
+                    {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    Ok(record)
+}
+
 pub async fn draft_project_task(
     AxumPath(slug): AxumPath<String>,
     Json(req): Json<ProjectTaskDraftRequest>,
 ) -> Result<Json<ProjectTaskDraftResponse>, (StatusCode, Json<serde_json::Value>)> {
+    let drafter = task_draft_drafter(req.agent.as_deref()).map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error.to_string() })),
+        )
+    })?;
     let (_entry, root) = resolve_project_root(&slug).map_err(not_found)?;
     let config = ProjectHarnessConfig::load_or_default(&root).await;
     let max_turns_limit = project_max_turns_limit(&root, &config);
@@ -2514,27 +2768,55 @@ pub async fn draft_project_task(
 
     if messages.is_empty() {
         let turn = heuristic_task_draft(&messages, current, max_turns_limit);
-        return Ok(Json(ProjectTaskDraftResponse {
-            reply: turn.reply,
-            source: "heuristic".to_string(),
-            draft: turn.draft,
-        }));
+        return Ok(Json(draft_response(turn, "heuristic", None, None, None)));
+    }
+
+    if let TaskDraftDrafter::Tui(agent) = drafter {
+        match draft_with_tui_agent(
+            &slug,
+            &root,
+            agent,
+            req.session_id.as_deref(),
+            &messages,
+            current,
+            max_turns_limit,
+        )
+        .await
+        {
+            Ok((turn, session_name)) => {
+                return Ok(Json(draft_response(
+                    turn,
+                    "tui",
+                    session_name,
+                    Some(agent.to_string()),
+                    None,
+                )));
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, agent, "TUI task draft failed");
+                let message = error.to_string();
+                return Ok(Json(draft_response(
+                    TaskDraftTurn {
+                        reply: format!(
+                            "Could not draft with {agent}. The form was left unchanged."
+                        ),
+                        draft: None,
+                    },
+                    "tui",
+                    None,
+                    Some(agent.to_string()),
+                    Some(message),
+                )));
+            }
+        }
     }
 
     match draft_with_model(&config, &messages, current, max_turns_limit).await {
-        Ok(turn) => Ok(Json(ProjectTaskDraftResponse {
-            reply: turn.reply,
-            source: "model".to_string(),
-            draft: turn.draft,
-        })),
+        Ok(turn) => Ok(Json(draft_response(turn, "model", None, None, None))),
         Err(error) => {
             tracing::warn!(error = %error, "Task draft failed, falling back to heuristic");
             let turn = heuristic_task_draft(&messages, current, max_turns_limit);
-            Ok(Json(ProjectTaskDraftResponse {
-                reply: turn.reply,
-                source: "heuristic".to_string(),
-                draft: turn.draft,
-            }))
+            Ok(Json(draft_response(turn, "heuristic", None, None, None)))
         }
     }
 }

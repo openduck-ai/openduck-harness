@@ -316,6 +316,11 @@ export function ProjectHarnessTab({
   const [draftMessages, setDraftMessages] = useState<TaskDraftMessage[]>([])
   const [draftInput, setDraftInput] = useState('')
   const [drafting, setDrafting] = useState(false)
+  const [draftAgent, setDraftAgent] = useState('')
+  const [draftSessionId, setDraftSessionId] = useState<string | null>(null)
+  const draftSessionRef = useRef<{ slug: string; sessionId: string } | null>(null)
+  const draftApiRef = useRef(api)
+  draftApiRef.current = api
   const [taskAttachments, setTaskAttachments] = useState<File[]>([])
   const [existingAttachmentMentions, setExistingAttachmentMentions] = useState<
     MentionDisplayItem[]
@@ -1342,12 +1347,22 @@ export function ProjectHarnessTab({
     setTaskCreatorExpanded({ ...state.expanded })
   }
 
+  const releaseDraftSession = () => {
+    const current = draftSessionRef.current
+    draftSessionRef.current = null
+    setDraftSessionId(null)
+    if (current) {
+      void draftApiRef.current.stopTuiSession(current.slug, current.sessionId).catch(() => {})
+    }
+  }
+
   const resetTaskCreatorTransient = () => {
     setEstimateInfo(null)
     setEstimateFeedback('')
     setDraftMessages([])
     setDraftInput('')
     setDrafting(false)
+    releaseDraftSession()
     setTaskAttachments([])
     setExistingAttachmentMentions([])
     setTaskMentionPopover(closedTaskMentionPopover)
@@ -1385,15 +1400,33 @@ export function ProjectHarnessTab({
       const res = await api.draftProjectTask(selectedProjectSlug, {
         messages: nextMessages,
         current: taskFormToDraft(taskForm, taskTagsInput),
+        ...(draftAgent
+          ? {
+              agent: draftAgent,
+              ...(draftSessionId ? { sessionId: draftSessionId } : {}),
+            }
+          : {}),
       })
+      if (res.sessionId) {
+        draftSessionRef.current = { slug: selectedProjectSlug, sessionId: res.sessionId }
+        setDraftSessionId(res.sessionId)
+      } else if (draftAgent && res.source === 'tui') {
+        draftSessionRef.current = null
+        setDraftSessionId(null)
+      }
+      if (res.warning) setError(res.warning)
       setDraftMessages([...nextMessages, { role: 'assistant', content: res.reply }])
-      if (res.draft) {
+      const tuiMissed = Boolean(draftAgent) && res.source !== 'tui'
+      if (res.draft && !tuiMissed) {
         const replaceId = shouldReplaceGeneratedTaskId(taskForm.id, Boolean(editingTaskId))
         setTaskForm(prev => applyTaskDraft(prev, res.draft!, { replaceId }))
         setTaskTagsInput((res.draft.tags ?? []).join(', '))
-        if (res.draft.largeTask && res.draft.subtasks.length >= 2) {
-          setTaskCreatorExpanded(prev => ({ ...prev, subtasks: true }))
-        }
+        setTaskCreatorExpanded(prev => ({
+          ...prev,
+          basics: true,
+          prompt: true,
+          ...(res.draft!.largeTask && res.draft!.subtasks.length >= 2 ? { subtasks: true } : {}),
+        }))
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : pageMessage('harness.page.errors.draft'))
@@ -1708,6 +1741,23 @@ export function ProjectHarnessTab({
   }, [taskDraftAutosave])
 
   useEffect(() => {
+    const current = draftSessionRef.current
+    if (current && current.slug !== selectedProjectSlug) {
+      draftSessionRef.current = null
+      setDraftSessionId(null)
+      void draftApiRef.current.stopTuiSession(current.slug, current.sessionId).catch(() => {})
+    }
+  }, [selectedProjectSlug])
+
+  useEffect(() => {
+    return () => {
+      const current = draftSessionRef.current
+      if (!current) return
+      void draftApiRef.current.stopTuiSession(current.slug, current.sessionId).catch(() => {})
+    }
+  }, [])
+
+  useEffect(() => {
     if (!shouldPersistTaskCreatorDraft({ isCreatingTask, saving: savingTask })) return
     /* persistTaskDraft clears the entry for a blank form, so erasing every field drops the draft
        instead of leaving stale content to restore on the next visit. */
@@ -1773,6 +1823,7 @@ export function ProjectHarnessTab({
       setDraftMessages([])
       setDraftInput('')
       setDrafting(false)
+      releaseDraftSession()
       setTaskAttachments([])
       setExistingAttachmentMentions([])
       setTaskMentionPopover(closedTaskMentionPopover)
@@ -1980,6 +2031,7 @@ export function ProjectHarnessTab({
       /* A collapsed create draft survives editing an existing task, so only a successful create
          clears it. */
       if (isCreatingTask) clearTaskCreatorDraftImmediately()
+      releaseDraftSession()
       setTaskCreatorRestoredFrom(null)
       setTaskAttachments([])
       setExistingAttachmentMentions([])
@@ -2566,6 +2618,11 @@ export function ProjectHarnessTab({
                   input={draftInput}
                   drafting={drafting}
                   canSplit={canRequestTaskSplit(taskForm.prompt, draftMessages)}
+                  agent={draftAgent}
+                  onAgent={next => {
+                    if (next !== draftAgent) releaseDraftSession()
+                    setDraftAgent(next)
+                  }}
                   onInput={handleDraftInput}
                   onSend={() => void handleSendDraft()}
                   onSplit={() => void handleSendDraft(t('harness.draft.panel.splitRequest'))}
