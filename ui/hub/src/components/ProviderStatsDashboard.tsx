@@ -11,6 +11,8 @@ import { computeTaskProviderStats } from '../taskTrajectory.ts'
 import {
   exportProviderStatsCard,
   renderProviderStatsMarkdown,
+  resolveTuiUsage,
+  socialShareClaim,
 } from '../providerStatsShare.ts'
 import {
   AlertCircle,
@@ -52,6 +54,20 @@ export function ProviderStatsDashboard({
   const providerStats = useMemo(
     () => inputProviderStats ?? computeTaskProviderStats(run),
     [inputProviderStats, run],
+  )
+  const tuiUsage = useMemo(
+    () => resolveTuiUsage(run.trajectory?.steps, run.receipt?.modelUsage),
+    [run.trajectory?.steps, run.receipt?.modelUsage],
+  )
+  const shareStats = useMemo(
+    () => ({
+      ...providerStats,
+      taskId: run.taskId,
+      tuiAgents: tuiUsage.rows,
+      tuiSessions: tuiUsage.sessions,
+      claim: socialShareClaim(run.receipt),
+    }),
+    [providerStats, run.taskId, tuiUsage, run.receipt],
   )
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedProvider, setSelectedProvider] = useState<string>('all')
@@ -134,7 +150,7 @@ export function ProviderStatsDashboard({
 
   const copyMarkdown = async () => {
     await navigator.clipboard.writeText(
-      renderProviderStatsMarkdown({ ...providerStats, taskId: run.taskId }, shareLocale),
+      renderProviderStatsMarkdown(shareStats, shareLocale),
     )
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
@@ -142,13 +158,7 @@ export function ProviderStatsDashboard({
 
   const exportCard = async () => {
     try {
-      const result = await exportProviderStatsCard(
-        {
-          ...providerStats,
-          taskId: run.taskId,
-        },
-        shareLocale,
-      )
+      const result = await exportProviderStatsCard(shareStats, shareLocale)
       setExportState(result)
     } catch {
       setExportState('failed')
@@ -185,7 +195,7 @@ export function ProviderStatsDashboard({
               />
             </p>
           </div>
-          {providerStats.totalCalls > 0 && (
+          {shareStats.claim && (
             <div className="receipt-actions">
               <button
                 type="button"

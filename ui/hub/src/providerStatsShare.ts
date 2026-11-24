@@ -1,8 +1,7 @@
 /**
- * Social receipt built from a task's Provider Stats.
- * The copy is the two panels a reader can check on the run:
- * LLM Provider Call Statistics, then Breakdown by Model
- * (adaptive tier is the routing mode: regular or economy).
+ * Social card for a finished harness task.
+ * The picture leads with the single-flagship savings line, then at most
+ * three proof lines: the economy model, the regular model, and TUI tokens.
  * Labels come from the Hub catalogs so zh-CN exports a Chinese card.
  */
 import { resources } from './i18n/catalogs.ts'
@@ -21,6 +20,16 @@ export interface ProviderStatsModelShare {
   totalCost?: number | null
 }
 
+export interface TuiAgentUsageShare {
+  agent: string
+  model: string
+  calls: number
+  sessions: number
+  inputTokens: number
+  outputTokens: number
+  totalCost?: number | null
+}
+
 export interface ProviderStatsShare {
   taskId?: string | null
   totalCalls: number
@@ -33,10 +42,22 @@ export interface ProviderStatsShare {
   totalTokens: number
   totalCost?: number | null
   byModel?: Record<string, ProviderStatsModelShare> | null
+  /** Settled tui_agent sessions. Empty when the run did not call one. */
+  tuiAgents?: TuiAgentUsageShare[] | null
+  /** Distinct TUI session ids. Omitted counts fall back to the sum of row sessions. */
+  tuiSessions?: number | null
+  /** Present only when this run cost less than the single-flagship estimate. */
+  claim?: SocialShareClaim | null
 }
 
-const CARD_W = 1200
-const MODEL_ROW_LIMIT = 8
+export interface SocialShareClaim {
+  totalCost: number
+  singleFlagshipCost: number
+  savingsRatio: number
+}
+
+const CARD_W = 1080
+const CARD_H = 1350
 const CARD_FONT =
   "'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans CJK SC', sans-serif"
 
@@ -75,6 +96,351 @@ export function providerStatsCardFilename(taskId: string): string {
 export function providerStatsSuccessRate(stats: Pick<ProviderStatsShare, 'totalCalls' | 'successfulCalls'>): number {
   if (stats.totalCalls <= 0) return 100
   return (stats.successfulCalls / stats.totalCalls) * 100
+}
+
+interface ParsedTuiUsage {
+  agent: string
+  model: string
+  inputTokens: number
+  outputTokens: number
+  cost: number | null
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function stringField(record: Record<string, unknown>, ...keys: string[]): string | null {
+  for (const key of keys) {
+    const value = record[key]
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return null
+}
+
+function numberField(record: Record<string, unknown>, ...keys: string[]): number | null {
+  for (const key of keys) {
+    const value = record[key]
+    if (typeof value === 'number' && Number.isFinite(value)) return value
+    if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) return Number(value)
+  }
+  return null
+}
+
+function recordsOf(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return []
+  const records: Record<string, unknown>[] = []
+  for (const item of value) {
+    const record = asRecord(item)
+    if (record) records.push(record)
+  }
+  return records
+}
+
+function toolCallsOf(step: Record<string, unknown>): Record<string, unknown>[] {
+  const action = asRecord(step.agentAction) ?? asRecord(step.action) ?? step
+  return recordsOf(action.CallTools ?? action.callTools ?? action.call_tools ?? action.tools)
+}
+
+function toolResultsOf(step: Record<string, unknown>): Record<string, unknown>[] {
+  return recordsOf(step.toolResults ?? step.tool_results)
+}
+
+function isTuiAgentName(name: string): boolean {
+  return name.toLowerCase().includes('tui_agent')
+}
+
+function callFailed(call: Record<string, unknown>): boolean {
+  return Boolean(call.error) || call.isError === true || call.is_error === true
+}
+
+function resultFailed(result: Record<string, unknown>): boolean {
+  return result.isError === true || result.is_error === true
+}
+
+function resultOutput(result: Record<string, unknown>): string {
+  const output = result.output
+  if (typeof output === 'string') return output
+  if (output === undefined || output === null) return ''
+  return JSON.stringify(output)
+}
+
+function argumentRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value === 'string') {
+    try {
+      return asRecord(JSON.parse(value))
+    } catch {
+      return null
+    }
+  }
+  return asRecord(value)
+}
+
+function jsonObjectPrefix(text: string): unknown | null {
+  if (!text.startsWith('{')) return null
+  let depth = 0
+  let inString = false
+  let escape = false
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]
+    if (inString) {
+      if (escape) escape = false
+      else if (char === '\\') escape = true
+      else if (char === '"') inString = false
+      continue
+    }
+    if (char === '"') inString = true
+    else if (char === '{') depth += 1
+    else if (char === '}') {
+      depth -= 1
+      if (depth === 0) {
+        try {
+          return JSON.parse(text.slice(0, index + 1))
+        } catch {
+          return null
+        }
+      }
+    }
+  }
+  return null
+}
+
+function parseUsageItem(value: unknown): ParsedTuiUsage | null {
+  const record = asRecord(value)
+  if (!record) return null
+  const agent = stringField(record, 'agent') ?? 'tui'
+  const model = stringField(record, 'model') ?? agent
+  const input = numberField(record, 'inputTokens', 'input_tokens')
+  if (input === null) return null
+  const output = numberField(record, 'outputTokens', 'output_tokens') ?? 0
+  if (input <= 0 && output <= 0) return null
+  const cost = numberField(record, 'costUsd', 'cost_usd')
+  return {
+    agent,
+    model,
+    inputTokens: input,
+    outputTokens: output,
+    cost: cost !== null && cost >= 0 ? cost : null,
+  }
+}
+
+function usagesAt(value: Record<string, unknown>): ParsedTuiUsage[] {
+  const usage = value.usage
+  if (Array.isArray(usage)) return usage.flatMap((item) => parseUsageItem(item) ?? [])
+  const one = parseUsageItem(usage)
+  return one ? [one] : []
+}
+
+function usageFromValue(value: unknown): ParsedTuiUsage[] {
+  const record = asRecord(value)
+  if (!record) return []
+  const direct = usagesAt(record)
+  if (direct.length > 0) return direct
+  const nested = record.initial_turn ?? record.initialTurn
+  const nestedRecord = asRecord(nested)
+  return nestedRecord ? usagesAt(nestedRecord) : []
+}
+
+function parseTuiUsageBlob(output: string): ParsedTuiUsage[] {
+  if (!output.trim()) return []
+  try {
+    const parsed = usageFromValue(JSON.parse(output))
+    if (parsed.length > 0) return parsed
+  } catch {
+    // The reply is prose with a trailing usage object.
+  }
+  let searchEnd = output.length
+  while (searchEnd > 0) {
+    const rel = output.lastIndexOf('{', searchEnd - 1)
+    if (rel < 0) break
+    const parsed = usageFromValue(jsonObjectPrefix(output.slice(rel).trimEnd()))
+    if (parsed.length > 0) return parsed
+    searchEnd = rel
+  }
+  return []
+}
+
+function decodedTexts(value: unknown, into: string[]) {
+  if (typeof value === 'string') {
+    into.push(value)
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) decodedTexts(item, into)
+    return
+  }
+  const record = asRecord(value)
+  if (!record) return
+  for (const item of Object.values(record)) decodedTexts(item, into)
+}
+
+function parseTuiUsageText(output: string): ParsedTuiUsage[] {
+  const direct = parseTuiUsageBlob(output)
+  if (direct.length > 0) return direct
+  try {
+    const nested: string[] = []
+    decodedTexts(JSON.parse(output), nested)
+    for (let index = nested.length - 1; index >= 0; index -= 1) {
+      const found = parseTuiUsageBlob(nested[index])
+      if (found.length > 0) return found
+    }
+  } catch {
+    // Not a JSON wrapper.
+  }
+  return []
+}
+
+function sessionIdFromText(text: string): string | null {
+  const match = text.match(/Session(?: started)?:\s*([^\s\n]+)/)
+  return match?.[1] ?? null
+}
+
+function sessionIdFrom(value: unknown): string | null {
+  const record = asRecord(value)
+  if (!record) return null
+  return (
+    stringField(record, 'sessionId', 'session_id') ??
+    sessionIdFrom(record.initial_turn ?? record.initialTurn) ??
+    sessionIdFrom(record.state)
+  )
+}
+
+export interface TuiAgentUsageReport {
+  rows: TuiAgentUsageShare[]
+  sessions: number
+  calls: number
+}
+
+/** Sum tui_agent replies. Each trailer is the delta for that call. */
+export function collectTuiAgentUsage(steps: unknown): TuiAgentUsageReport {
+  const groups = new Map<
+    string,
+    TuiAgentUsageShare & { sessionIds: Set<string>; costKnown: boolean }
+  >()
+  const sessionIds = new Set<string>()
+  if (!Array.isArray(steps)) return { rows: [], sessions: 0, calls: 0 }
+
+  const add = (usage: ParsedTuiUsage, sessionId: string | null) => {
+    const key = `${usage.agent}\u0000${usage.model}`
+    const group = groups.get(key) ?? {
+      agent: usage.agent,
+      model: usage.model,
+      calls: 0,
+      sessions: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalCost: null,
+      sessionIds: new Set<string>(),
+      costKnown: false,
+    }
+    group.calls += 1
+    group.inputTokens += usage.inputTokens
+    group.outputTokens += usage.outputTokens
+    if (usage.cost !== null) {
+      group.totalCost = (group.totalCost ?? 0) + usage.cost
+      group.costKnown = true
+    }
+    if (sessionId) {
+      group.sessionIds.add(sessionId)
+      sessionIds.add(sessionId)
+    }
+    groups.set(key, group)
+  }
+
+  for (const step of steps) {
+    const record = asRecord(step)
+    if (!record) continue
+    const results = toolResultsOf(record)
+    for (const call of toolCallsOf(record)) {
+      const name = stringField(call, 'name') ?? ''
+      if (!isTuiAgentName(name) || callFailed(call)) continue
+      const callId = stringField(call, 'id')
+      const result = results.find((item) => callId !== null && stringField(item, 'id') === callId)
+      if (!result || resultFailed(result)) continue
+      const output = resultOutput(result)
+      const args = argumentRecord(call.arguments ?? call.argumentsJson)
+      let sessionId = sessionIdFrom(args) ?? sessionIdFromText(output)
+      try {
+        sessionId = sessionId ?? sessionIdFrom(JSON.parse(output))
+      } catch {
+        sessionId = sessionId ?? null
+      }
+      const usages = parseTuiUsageText(output)
+      if (usages.length === 0) {
+        const agent = stringField(args ?? {}, 'agent') ?? 'tui'
+        add({ agent, model: agent, inputTokens: 0, outputTokens: 0, cost: null }, sessionId)
+        continue
+      }
+      for (const usage of usages) add(usage, sessionId)
+    }
+  }
+
+  const rows = [...groups.values()]
+    .map(({ sessionIds: ids, costKnown, ...group }) => ({
+      ...group,
+      sessions: ids.size,
+      totalCost: costKnown ? group.totalCost : null,
+    }))
+    .sort((a, b) => {
+      const tokens = b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens)
+      if (tokens !== 0) return tokens
+      return b.calls - a.calls || a.agent.localeCompare(b.agent) || a.model.localeCompare(b.model)
+    })
+  return {
+    rows,
+    sessions: sessionIds.size,
+    calls: rows.reduce((total, row) => total + row.calls, 0),
+  }
+}
+
+export interface TuiReceiptUsageLine {
+  provider: string
+  model: string
+  calls?: number
+  inputTokens: number
+  outputTokens: number
+  cost?: number | null
+  source?: string | null
+}
+
+/** Receipt lines already aggregate tui_agent tokens when the trajectory still has the trailer. */
+export function tuiUsageFromReceipt(lines: readonly TuiReceiptUsageLine[] | null | undefined): TuiAgentUsageReport {
+  const rows = (lines ?? [])
+    .filter((line) => line.source === 'tui' && line.inputTokens + line.outputTokens > 0)
+    .map((line) => ({
+      agent: line.provider || 'tui',
+      model: line.model || line.provider || 'tui',
+      calls: line.calls ?? 1,
+      sessions: 0,
+      inputTokens: line.inputTokens,
+      outputTokens: line.outputTokens,
+      totalCost: line.cost ?? null,
+    }))
+    .sort((a, b) => b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens))
+  return {
+    rows,
+    sessions: 0,
+    calls: rows.reduce((total, row) => total + row.calls, 0),
+  }
+}
+
+/** Prefer trajectory deltas. Fall back to the receipt when the stored tool text lost its usage trailer. */
+export function resolveTuiUsage(
+  steps: unknown,
+  modelUsage: readonly TuiReceiptUsageLine[] | null | undefined,
+): TuiAgentUsageReport {
+  const fromSteps = collectTuiAgentUsage(steps)
+  const stepTokens = fromSteps.rows.reduce((total, row) => total + row.inputTokens + row.outputTokens, 0)
+  if (stepTokens > 0) return fromSteps
+  const fromReceipt = tuiUsageFromReceipt(modelUsage)
+  if (fromReceipt.rows.length === 0) return fromSteps
+  return {
+    rows: fromReceipt.rows,
+    sessions: fromSteps.sessions,
+    calls: Math.max(fromSteps.calls, fromReceipt.calls),
+  }
 }
 
 export function providerStatsModelRows(stats: ProviderStatsShare): ProviderStatsModelShare[] {
@@ -137,53 +503,70 @@ export function formatProviderStatsModelLine(row: ProviderStatsModelShare, local
   })
 }
 
+export function socialShareClaim(receipt: {
+  totalCost?: number | null
+  singleFlagshipCost?: number | null
+  savingsRatio?: number | null
+} | null | undefined): SocialShareClaim | null {
+  if (receipt?.totalCost == null || receipt.singleFlagshipCost == null) return null
+  if (receipt.savingsRatio == null || receipt.savingsRatio <= 0) return null
+  return {
+    totalCost: receipt.totalCost,
+    singleFlagshipCost: receipt.singleFlagshipCost,
+    savingsRatio: receipt.savingsRatio,
+  }
+}
+
+function busiestTierModel(stats: ProviderStatsShare, tier: 'economy' | 'regular'): string | null {
+  let best: ProviderStatsModelShare | null = null
+  for (const row of Object.values(stats.byModel ?? {})) {
+    if (row.adaptiveTier !== tier || !row.model) continue
+    if (!best || row.totalTokens > best.totalTokens) best = row
+  }
+  return best?.model ?? null
+}
+
+/** At most three proof lines: economy model, regular model, TUI session tokens. */
+export function socialEvidenceLines(stats: ProviderStatsShare, localeInput?: string | null): string[] {
+  const locale = providerStatsShareLocale(localeInput)
+  const lines: string[] = []
+  const economy = busiestTierModel(stats, 'economy')
+  const regular = busiestTierModel(stats, 'regular')
+  if (economy) lines.push(shareText(locale, 'economyLine', { model: economy }))
+  if (regular) lines.push(shareText(locale, 'regularLine', { model: regular }))
+  const tuiTokens = (stats.tuiAgents ?? []).reduce((total, row) => total + row.inputTokens + row.outputTokens, 0)
+  if (tuiTokens > 0) {
+    lines.push(shareText(locale, 'tuiTokenLine', { tokens: formatProviderStatsTokens(tuiTokens, locale) }))
+  }
+  return lines.slice(0, 3)
+}
+
+export function socialClaimLine(claim: SocialShareClaim, localeInput?: string | null): string {
+  const locale = providerStatsShareLocale(localeInput)
+  return shareText(locale, 'claim', {
+    total: claim.totalCost.toFixed(2),
+    flagship: claim.singleFlagshipCost.toFixed(2),
+    percent: Math.round(claim.savingsRatio * 100),
+  })
+}
+
+function appendSocialCaption(lines: string[], stats: ProviderStatsShare, locale: Locale) {
+  const claim = stats.claim
+  if (!claim || claim.savingsRatio <= 0) {
+    lines.push(shareText(locale, 'notCheaper'))
+    return
+  }
+  lines.push(socialClaimLine(claim, locale), '')
+  for (const line of socialEvidenceLines(stats, locale)) lines.push(`- ${line}`)
+  if (stats.taskId) {
+    lines.push('', shareText(locale, 'task', { taskId: stats.taskId }))
+  }
+}
+
 export function renderProviderStatsMarkdown(stats: ProviderStatsShare, localeInput?: string | null): string {
   const locale = providerStatsShareLocale(localeInput)
-  const rate = providerStatsSuccessRate(stats).toFixed(1)
-  const lines = [
-    `## ${statsText(locale, 'title')}`,
-    '',
-    stats.taskId ? shareText(locale, 'task', { taskId: stats.taskId }) : shareText(locale, 'taskPlain'),
-    '',
-    shareText(locale, 'invocations', {
-      total: stats.totalCalls,
-      succeeded: stats.successfulCalls,
-      failed: stats.failedCalls,
-    }),
-    shareText(locale, 'successRate', { rate }),
-    shareText(locale, 'retries', { count: stats.totalRetries }),
-    shareText(locale, 'latency', { latency: latencyLabel(locale, stats.avgDurationMs) }),
-    shareText(locale, 'tokens', {
-      total: formatProviderStatsTokens(stats.totalTokens, locale),
-      input: formatProviderStatsTokens(stats.inputTokens, locale),
-      output: formatProviderStatsTokens(stats.outputTokens, locale),
-    }),
-  ]
-  if (stats.totalCost != null && stats.totalCost > 0) {
-    lines.push(shareText(locale, 'cost', { cost: formatProviderStatsCost(stats.totalCost) }))
-  }
-  lines.push('', `## ${statsText(locale, 'byModel')}`, '')
-  const rows = providerStatsModelRows(stats)
-  const modes = providerStatsModeCounts(rows)
-  if (modes.length > 0) {
-    lines.push(
-      shareText(locale, 'routing', {
-        modes: modes
-          .map((item) =>
-            shareText(locale, 'modeCount', { mode: modeLabel(locale, item.mode), count: item.calls }),
-          )
-          .join(', '),
-      }),
-      '',
-    )
-  }
-  if (rows.length === 0) {
-    lines.push(shareText(locale, 'noModels'), '')
-  } else {
-    for (const row of rows) lines.push(`- ${formatProviderStatsModelLine(row, locale)}`)
-    lines.push('')
-  }
-  lines.push(shareText(locale, 'footer'))
+  const lines: string[] = []
+  appendSocialCaption(lines, stats, locale)
   return `${lines.join('\n')}\n`
 }
 
@@ -215,27 +598,34 @@ function canvasFont(weight: number, size: number): string {
   return `${weight} ${size}px ${CARD_FONT}`
 }
 
-/** Draw the social card. Returns the canvas so callers can export it. */
+function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
+  const lines: string[] = []
+  let line = ''
+  for (const char of text) {
+    const next = line + char
+    if (line && ctx.measureText(next).width > maxWidth) {
+      lines.push(line)
+      line = char.trim() === '' ? '' : char
+    } else {
+      line = next
+    }
+  }
+  if (line) lines.push(line)
+  return lines.length > 0 ? lines : ['']
+}
+
+/** Portrait card. The savings sentence stays inside the top 600px. */
 export function drawProviderStatsCard(stats: ProviderStatsShare, localeInput?: string | null): HTMLCanvasElement {
   const locale = providerStatsShareLocale(localeInput)
-  const rows = providerStatsModelRows(stats).slice(0, MODEL_ROW_LIMIT)
-  const modes = providerStatsModeCounts(providerStatsModelRows(stats))
-  const modeLine =
-    modes.length > 0
-      ? modes
-          .map((item) => shareText(locale, 'modeCount', { mode: modeLabel(locale, item.mode), count: item.calls }))
-          .join('   ·   ')
-      : ''
-  const cardH = 430 + (modeLine ? 36 : 0) + rows.length * 56 + 72
   const canvas = document.createElement('canvas')
   canvas.width = CARD_W
-  canvas.height = cardH
+  canvas.height = CARD_H
   const ctx = canvas.getContext('2d')
   if (!ctx) return canvas
 
   ctx.fillStyle = '#10140f'
-  ctx.fillRect(0, 0, CARD_W, cardH)
-  roundRect(ctx, 28, 28, CARD_W - 56, cardH - 56, 28)
+  ctx.fillRect(0, 0, CARD_W, CARD_H)
+  roundRect(ctx, 28, 28, CARD_W - 56, CARD_H - 56, 28)
   ctx.fillStyle = '#171d16'
   ctx.fill()
   ctx.strokeStyle = '#c6f135'
@@ -244,88 +634,46 @@ export function drawProviderStatsCard(stats: ProviderStatsShare, localeInput?: s
 
   ctx.fillStyle = '#c6f135'
   ctx.font = canvasFont(700, 22)
-  ctx.fillText('OPENDUCK', 72, 88)
+  ctx.fillText('OPENDUCK', 72, 110)
   ctx.fillStyle = '#9aa392'
   ctx.font = canvasFont(600, 22)
-  const brand = shareText(locale, 'brand')
-  ctx.fillText(brand, 230, 88)
+  ctx.fillText(shareText(locale, 'brand'), 250, 110)
 
-  ctx.fillStyle = '#f4f7ef'
-  ctx.font = canvasFont(700, 32)
-  const title = statsText(locale, 'title')
-  if (ctx.measureText(title).width > CARD_W - 160) ctx.font = canvasFont(700, 26)
-  ctx.fillText(clipText(ctx, title, CARD_W - 160), 72, 146)
-  const task = stats.taskId ?? ''
-  if (task) {
-    ctx.fillStyle = '#9aa392'
-    ctx.font = canvasFont(600, 20)
-    ctx.fillText(clipText(ctx, task, CARD_W - 160), 72, 182)
+  const claim = stats.claim
+  const headline = claim && claim.savingsRatio > 0
+    ? socialClaimLine(claim, locale)
+    : shareText(locale, 'notCheaper')
+
+  let fontSize = 58
+  ctx.font = canvasFont(700, fontSize)
+  let wrapped = wrapText(ctx, headline, CARD_W - 144)
+  while (fontSize > 36 && wrapped.length > 3) {
+    fontSize -= 4
+    ctx.font = canvasFont(700, fontSize)
+    wrapped = wrapText(ctx, headline, CARD_W - 144)
   }
-
-  const rate = providerStatsSuccessRate(stats)
-  const kpis: Array<[string, string]> = [
-    [shareText(locale, 'kpiInvocations'), String(stats.totalCalls)],
-    [shareText(locale, 'kpiSuccess'), `${rate.toFixed(1)}%`],
-    [shareText(locale, 'kpiRetries'), String(stats.totalRetries)],
-    [shareText(locale, 'kpiLatency'), latencyLabel(locale, stats.avgDurationMs)],
-    [shareText(locale, 'kpiTokens'), formatProviderStatsTokens(stats.totalTokens, locale)],
-    [shareText(locale, 'kpiCost'), stats.totalCost != null && stats.totalCost > 0 ? formatProviderStatsCost(stats.totalCost) : '—'],
-  ]
-  kpis.forEach(([label, value], index) => {
-    const col = index % 3
-    const row = Math.floor(index / 3)
-    const x = 72 + col * 352
-    const y = 214 + row * 92
-    roundRect(ctx, x, y, 332, 78, 14)
-    ctx.fillStyle = '#10140f'
-    ctx.fill()
-    ctx.fillStyle = '#9aa392'
-    ctx.font = canvasFont(700, 15)
-    ctx.fillText(clipText(ctx, label, 300), x + 16, y + 28)
-    ctx.fillStyle = '#f4f7ef'
-    ctx.font = canvasFont(700, 26)
-    ctx.fillText(clipText(ctx, value, 300), x + 16, y + 58)
-  })
-
-  let y = 418
   ctx.fillStyle = '#c6f135'
-  ctx.font = canvasFont(700, 22)
-  ctx.fillText(statsText(locale, 'byModel'), 72, y)
-  y += 28
-  if (modeLine) {
-    ctx.fillStyle = '#d5dccb'
-    ctx.font = canvasFont(600, 18)
-    ctx.fillText(clipText(ctx, modeLine, CARD_W - 160), 72, y)
-    y += 32
+  ctx.font = canvasFont(700, fontSize)
+  const lineHeight = Math.round(fontSize * 1.28)
+  let y = 220
+  for (const line of wrapped) {
+    ctx.fillText(line, 72, y)
+    y += lineHeight
   }
 
-  rows.forEach((row) => {
-    const mode = modeLabel(locale, row.adaptiveTier)
-    const title = `${mode ? `${mode} · ` : ''}${row.provider} / ${row.model || shareText(locale, 'unknownModel')}`
-    const detail = shareText(locale, 'detail', {
-      calls: callLabel(locale, row.totalCalls),
-      ok: row.successfulCalls,
-      total: row.totalCalls,
-      latency: latencyLabel(locale, row.avgDurationMs),
-      input: formatProviderStatsTokens(row.inputTokens, locale),
-      output: formatProviderStatsTokens(row.outputTokens, locale),
-    })
+  const evidence = claim && claim.savingsRatio > 0 ? socialEvidenceLines(stats, locale) : []
+  y += 56
+  evidence.forEach((line) => {
     ctx.fillStyle = '#f4f7ef'
-    ctx.font = canvasFont(600, 20)
-    ctx.fillText(clipText(ctx, title, 820), 72, y)
-    ctx.textAlign = 'right'
-    ctx.fillStyle = '#c6f135'
-    ctx.fillText(row.totalCost != null ? formatProviderStatsCost(row.totalCost) : '', CARD_W - 72, y)
-    ctx.textAlign = 'left'
-    ctx.fillStyle = '#9aa392'
-    ctx.font = canvasFont(500, 16)
-    ctx.fillText(clipText(ctx, detail, CARD_W - 160), 72, y + 22)
-    y += 56
+    ctx.font = canvasFont(700, 32)
+    ctx.fillText(clipText(ctx, line, CARD_W - 144), 72, y)
+    y += 78
   })
 
   ctx.fillStyle = '#9aa392'
-  ctx.font = canvasFont(500, 18)
-  ctx.fillText(shareText(locale, 'footer'), 72, cardH - 64)
+  ctx.font = canvasFont(500, 22)
+  const foot = stats.taskId ? stats.taskId : shareText(locale, 'footer')
+  ctx.fillText(clipText(ctx, foot, CARD_W - 144), 72, CARD_H - 90)
   return canvas
 }
 

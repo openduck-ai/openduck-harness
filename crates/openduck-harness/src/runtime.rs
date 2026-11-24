@@ -3151,19 +3151,40 @@ pub fn is_modifying_action(action: &AgentAction) -> bool {
 const MAX_TOOL_OUTPUT_CHARS: usize = 60_000;
 
 #[allow(clippy::string_slice)]
+/// The tui_agent usage trailer is appended after the screen text. Keep that
+/// object when the screen itself is capped, so a share card can still read tokens.
+fn usage_trailer(output: &str) -> Option<&str> {
+    let marker = output.rfind("{\"usage\"")?;
+    let tail = output[marker..].trim();
+    let end = tail.find('\n').unwrap_or(tail.len());
+    let trailer = tail[..end].trim();
+    trailer.starts_with("{\"usage\"").then_some(trailer)
+}
+
+fn char_boundary_end(output: &str, mut end: usize) -> usize {
+    while end > 0 && !output.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
 fn truncate_tool_output(output: String) -> String {
     if output.len() <= MAX_TOOL_OUTPUT_CHARS {
         return output;
     }
-    let mut end = MAX_TOOL_OUTPUT_CHARS;
-    while end > 0 && !output.is_char_boundary(end) {
-        end -= 1;
-    }
     let total = output.len();
-    let truncated = &output[..end];
-    format!(
-        "{truncated}\n\n[... Output truncated: total {total} bytes, capped at {MAX_TOOL_OUTPUT_CHARS} bytes ...]"
-    )
+    let note = format!(
+        "\n\n[... Output truncated: total {total} bytes, capped at {MAX_TOOL_OUTPUT_CHARS} bytes ...]"
+    );
+    let trailer = usage_trailer(&output).unwrap_or("");
+    let trailer_block = if trailer.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n{trailer}")
+    };
+    let head_budget = MAX_TOOL_OUTPUT_CHARS.saturating_sub(note.len() + trailer_block.len());
+    let end = char_boundary_end(&output, head_budget.min(output.len()));
+    format!("{}{note}{trailer_block}", &output[..end])
 }
 
 pub fn shell_quote(s: &str) -> String {
@@ -3475,5 +3496,15 @@ mod compaction_tests {
                 .is_some_and(|results| results.iter().any(|result| result.id == "call_write"))
         });
         assert!(kept_write && kept_write_result);
+    }
+
+    #[test]
+    fn truncated_tool_output_keeps_the_tui_usage_trailer() {
+        let trailer = r#"{"usage":[{"agent":"codex","model":"gpt-5.3-codex","inputTokens":80,"outputTokens":8}]}"#;
+        let output = format!("{}{trailer}", "x".repeat(super::MAX_TOOL_OUTPUT_CHARS + 50));
+        let capped = super::truncate_tool_output(output);
+        assert!(capped.contains("Output truncated"));
+        assert!(capped.ends_with(trailer), "{capped}");
+        assert!(capped.len() < super::MAX_TOOL_OUTPUT_CHARS + trailer.len() + 120);
     }
 }

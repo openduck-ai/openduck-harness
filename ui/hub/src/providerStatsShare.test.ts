@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  collectTuiAgentUsage,
   formatProviderStatsModelLine,
+  resolveTuiUsage,
   providerStatsModeCounts,
   providerStatsModelRows,
   renderProviderStatsMarkdown,
@@ -63,75 +65,212 @@ test('model rows sort by call count and mode counts follow the tier', () => {
   )
 })
 
-test('markdown receipt is the call statistics plus the model breakdown', () => {
-  const md = renderProviderStatsMarkdown(stats)
-  assert.ok(md.startsWith('## LLM Provider Call Statistics\n'))
-  assert.ok(md.includes('Task `overnight-routing`'))
-  assert.ok(md.includes('- **Invocations**: 12 (11 succeeded, 1 failed)'))
-  assert.ok(md.includes('- **Success rate**: 91.7%'))
-  assert.ok(md.includes('- **Retries**: 2'))
-  assert.ok(md.includes('- **Avg latency**: 840 ms'))
-  assert.ok(md.includes('- **Tokens**: 120,000 (100,000 prompt / 20,000 output)'))
-  assert.ok(md.includes('- **Estimated cost**: $0.0421'))
-  assert.ok(md.includes('## Breakdown by Model'))
-  assert.ok(md.includes('**Routing mode**: Economy model ×8, Regular model ×4'))
-  assert.ok(md.includes('Regular model · `anthropic` / `claude-sonnet`'))
-  assert.ok(md.endsWith('OpenDuck harness\n'))
-})
+const claim = { totalCost: 1.15, singleFlagshipCost: 9.8, savingsRatio: 0.882 }
 
-test('markdown omits cost and routing when the run has neither', () => {
+test('markdown is the savings line plus at most three proof lines', () => {
   const md = renderProviderStatsMarkdown({
     ...stats,
-    totalCost: null,
-    byModel: {
-      'ollama:llama': {
-        provider: 'ollama',
-        model: 'llama',
-        totalCalls: 1,
-        successfulCalls: 1,
-        avgDurationMs: 10,
-        inputTokens: 1,
-        outputTokens: 1,
-        totalTokens: 2,
+    claim,
+    tuiAgents: [
+      {
+        agent: 'codex',
+        model: 'gpt-5.3-codex',
+        calls: 2,
+        sessions: 1,
+        inputTokens: 80_000,
+        outputTokens: 2_000,
       },
-    },
+    ],
   })
-  assert.equal(md.includes('Estimated cost'), false)
-  assert.equal(md.includes('Routing mode'), false)
-  assert.ok(md.includes('`ollama` / `llama` — 1 call, 1/1 ok, 10 ms, 1 / 1 tokens'))
+  assert.equal(
+    md.split('\n')[0],
+    'Total: $1.15 vs Single-Flagship Est: $9.80 — Saved 88%',
+  )
+  assert.ok(md.includes('- Economy route · gpt-4o-mini'))
+  assert.ok(md.includes('- Regular route · claude-sonnet'))
+  assert.ok(md.includes('- TUI session · 82,000 tokens'))
+  assert.equal(md.includes('Success rate'), false)
+  assert.equal(md.includes('Avg latency'), false)
+  assert.equal(md.includes('Retries'), false)
+  assert.ok(md.includes('Task `overnight-routing`'))
 })
 
-test('zh-CN markdown uses the Chinese provider-stats labels', () => {
-  const md = renderProviderStatsMarkdown(stats, 'zh-CN')
-  assert.ok(md.startsWith('## LLM 提供商调用统计\n'))
-  assert.ok(md.includes('任务 `overnight-routing`'))
-  assert.ok(md.includes('- **调用次数**: 12（11 次成功，1 次失败）'))
-  assert.ok(md.includes('- **成功率**: 91.7%'))
-  assert.ok(md.includes('- **平均延迟**: 840 毫秒'))
-  assert.ok(md.includes('- **token**: 120,000（100,000 提示 / 20,000 输出）'))
-  assert.ok(md.includes('- **预估费用**: $0.0421'))
-  assert.ok(md.includes('## 按模型分类'))
-  assert.ok(md.includes('**路由模式**: Economy 模型 ×8, Regular 模型 ×4'))
-  assert.ok(
-    md.includes(
-      'Economy 模型 · `openai` / `gpt-4o-mini` — 8 次调用，7/8 成功，420 毫秒，60,000 / 12,000 token，$0.0121',
-    ),
+test('a run that did not cost less has no share card copy', () => {
+  const md = renderProviderStatsMarkdown({ ...stats, claim: { ...claim, savingsRatio: 0 } })
+  assert.equal(md, 'This run did not cost less than the single-flagship estimate.\n')
+})
+
+test('zh-CN card copy uses the Chinese savings sentence', () => {
+  const md = renderProviderStatsMarkdown(
+    {
+      ...stats,
+      claim,
+      tuiAgents: [
+        {
+          agent: 'codex',
+          model: 'gpt-5.3-codex',
+          calls: 1,
+          sessions: 1,
+          inputTokens: 80_000,
+          outputTokens: 2_000,
+        },
+      ],
+    },
+    'zh-CN',
   )
-  assert.ok(md.endsWith('OpenDuck 任务调度\n'))
-  assert.equal(
-    formatProviderStatsModelLine(
+  assert.ok(md.startsWith('这次任务 $1.15，单旗舰模型估算 $9.80，省了 88%\n'))
+  assert.ok(md.includes('- 经济路由 · gpt-4o-mini'))
+  assert.ok(md.includes('- 常规路由 · claude-sonnet'))
+  assert.ok(md.includes('- TUI 会话 · 82,000 token'))
+  assert.equal(md.includes('成功率'), false)
+  assert.equal(md.includes('平均延迟'), false)
+})
+
+const tuiSteps = [
+  {
+    agentAction: {
+      CallTools: [
+        { id: 't1', name: 'tui_agent', arguments: { agent: 'codex', session_id: 'codex_1', prompt: 'design' } },
+        { id: 't2', name: 'tui_agent_start', arguments: { agent: 'grok', prompt: 'code' } },
+        { id: 'skip', name: 'shell', arguments: { command: 'true' } },
+      ],
+    },
+    toolResults: [
       {
-        provider: 'ollama',
-        model: null,
+        id: 't1',
+        name: 'tui_agent',
+        output:
+          'Session ready\n\n{"usage":[{"agent":"codex","model":"gpt-5.3-codex","inputTokens":80,"outputTokens":8,"costUsd":0.02}]}',
+      },
+      {
+        id: 't2',
+        name: 'tui_agent_start',
+        output:
+          '{"session_id":"grok_1","initial_turn":{"usage":[{"agent":"grok","model":"grok-4.7","inputTokens":40,"outputTokens":4}]}}',
+      },
+      { id: 'skip', name: 'shell', output: 'ok' },
+    ],
+  },
+  {
+    agentAction: {
+      CallTools: [{ id: 't3', name: 'tui_agent__tui_agent_prompt', arguments: { agent: 'codex', session_id: 'codex_1' } }],
+    },
+    toolResults: [
+      {
+        id: 't3',
+        name: 'tui_agent_prompt',
+        output: '{"usage":[{"agent":"codex","model":"gpt-5.3-codex","inputTokens":20,"outputTokens":2,"costUsd":0.01}]}',
+      },
+    ],
+  },
+]
+
+test('tui agent usage sums session deltas and ignores other tools', () => {
+  const usage = collectTuiAgentUsage(tuiSteps)
+  assert.equal(usage.calls, 3)
+  assert.equal(usage.sessions, 2)
+  assert.equal(usage.rows[0]?.model, 'gpt-5.3-codex')
+  assert.equal(usage.rows[0]?.inputTokens, 100)
+  assert.equal(usage.rows[0]?.outputTokens, 10)
+  assert.equal(usage.rows[0]?.calls, 2)
+  assert.equal(usage.rows[0]?.sessions, 1)
+  assert.ok(Math.abs((usage.rows[0]?.totalCost ?? 0) - 0.03) < 1e-9)
+  assert.equal(usage.rows[1]?.agent, 'grok')
+  assert.equal(usage.rows[1]?.inputTokens, 40)
+  assert.equal(usage.rows[1]?.totalCost, null)
+})
+
+test('the share card keeps one TUI token total and the busiest model in each tier', () => {
+  const usage = collectTuiAgentUsage(tuiSteps)
+  const md = renderProviderStatsMarkdown({
+    ...stats,
+    claim,
+    byModel: {
+      ...stats.byModel,
+      'openai:economy:small': {
+        provider: 'openai',
+        model: 'small-economy',
+        adaptiveTier: 'economy',
         totalCalls: 1,
         successfulCalls: 1,
         avgDurationMs: 10,
-        inputTokens: 1,
+        inputTokens: 10,
         outputTokens: 1,
-        totalTokens: 2,
+        totalTokens: 11,
       },
-      'zh-CN',
-    ),
-    '`ollama` / `未知模型` — 1 次调用，1/1 成功，10 毫秒，1 / 1 token',
+    },
+    tuiAgents: usage.rows,
+    tuiSessions: usage.sessions,
+  })
+  assert.ok(md.includes('- Economy route · gpt-4o-mini'))
+  assert.equal(md.includes('small-economy'), false)
+  assert.ok(md.includes('- TUI session · 154 tokens'))
+  assert.equal(md.includes('gpt-5.3-codex'), false)
+  assert.equal(md.includes('grok-4.7'), false)
+})
+
+test('usage nested in a text block and a receipt fallback still count', () => {
+  const wrapped = collectTuiAgentUsage([
+    {
+      agentAction: {
+        CallTools: [{ id: 't1', name: 'tui_agent__tui_agent', arguments: { agent: 'codex' } }],
+      },
+      toolResults: [
+        {
+          id: 't1',
+          output: JSON.stringify({
+            content: [
+              {
+                type: 'text',
+                text: 'Session: codex_9\n\n{"usage":[{"agent":"codex","model":"gpt-5.3-codex","inputTokens":12,"outputTokens":3}]}',
+              },
+            ],
+          }),
+        },
+      ],
+    },
+  ])
+  assert.equal(wrapped.rows[0]?.inputTokens, 12)
+  assert.equal(wrapped.sessions, 1)
+
+  const resolved = resolveTuiUsage(
+    [{ agentAction: { CallTools: [] }, toolResults: [] }],
+    [
+      {
+        provider: 'codex',
+        model: 'gpt-5.3-codex',
+        calls: 2,
+        inputTokens: 80,
+        outputTokens: 8,
+        cost: 0.4,
+        source: 'tui',
+      },
+      { provider: 'openai', model: 'gpt-4o', calls: 1, inputTokens: 10, outputTokens: 1, source: 'provider' },
+    ],
   )
+  assert.equal(resolved.rows.length, 1)
+  assert.equal(resolved.rows[0]?.inputTokens, 80)
+  assert.equal(resolved.calls, 2)
+})
+
+test('a tui call without a usage trailer still counts and does not invent tokens', () => {
+  const usage = collectTuiAgentUsage([
+    {
+      action: {
+        call_tools: [{ id: 't1', name: 'tui_agent', arguments: { agent: 'agy', sessionId: 'agy_1' } }],
+      },
+      tool_results: [{ id: 't1', name: 'tui_agent', output: 'session started', is_error: false }],
+    },
+  ])
+  assert.equal(usage.calls, 1)
+  assert.equal(usage.sessions, 1)
+  assert.equal(usage.rows[0]?.inputTokens, 0)
+  const md = renderProviderStatsMarkdown({
+    ...stats,
+    claim,
+    tuiAgents: usage.rows,
+    tuiSessions: usage.sessions,
+  })
+  assert.equal(md.includes('TUI session'), false)
+  assert.equal(md.includes('agy'), false)
 })
