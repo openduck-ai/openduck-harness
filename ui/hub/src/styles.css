@@ -7386,6 +7386,9 @@ textarea {
 }
 
 .trajectory-search-wrapper .search-icon {
+  position: static;
+  left: auto;
+  flex-shrink: 0;
   color: var(--text-muted);
 }
 
