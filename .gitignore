@@ -106,3 +106,4 @@ export_genimi_provider.sh
 start_openduck.sh
 
 docker/
+nemotron-3-ultra-550b-evaluation.md
