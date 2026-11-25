@@ -44,6 +44,21 @@ impl openduck_providers::base::ProviderDescriptor for QuotaRouterProviderDef {
                 ConfigKey::new("QUOTA_ROUTER_SOFT_PRESSURE", false, false, Some("0.50"), false),
                 ConfigKey::new("QUOTA_ROUTER_TIGHT_PRESSURE", false, false, Some("0.80"), false),
                 ConfigKey::new("QUOTA_ROUTER_EXHAUST_PRESSURE", false, false, Some("0.92"), false),
+                ConfigKey::new("QUOTA_ROUTER_MAIN_LOOP_BOOST", false, false, Some("0.20"), false),
+                ConfigKey::new(
+                    "QUOTA_ROUTER_AUXILIARY_OFFLOAD_PRESSURE",
+                    false,
+                    false,
+                    Some("0.30"),
+                    false,
+                ),
+                ConfigKey::new(
+                    "QUOTA_ROUTER_READONLY_OFFLOAD_PRESSURE",
+                    false,
+                    false,
+                    Some("0.00"),
+                    false,
+                ),
                 ConfigKey::new("QUOTA_ROUTER_POLL_INTERVAL_SECONDS", false, false, Some("90"), false),
                 ConfigKey::new("QUOTA_ROUTER_STATE_FILE", false, false, None, false),
                 ConfigKey::new("QUOTA_ROUTER_MODE", false, false, Some("auto"), false),
@@ -139,6 +154,21 @@ async fn build_quota_router_provider(
     if let Ok(v) = config.get_param::<String>("QUOTA_ROUTER_EXHAUST_PRESSURE") {
         if let Ok(p) = v.trim().parse::<f64>() {
             routing_config.exhaust_pressure = p;
+        }
+    }
+    if let Ok(v) = config.get_param::<String>("QUOTA_ROUTER_MAIN_LOOP_BOOST") {
+        if let Ok(p) = v.trim().parse::<f64>() {
+            routing_config.main_loop_boost = p;
+        }
+    }
+    if let Ok(v) = config.get_param::<String>("QUOTA_ROUTER_AUXILIARY_OFFLOAD_PRESSURE") {
+        if let Ok(p) = v.trim().parse::<f64>() {
+            routing_config.auxiliary_offload_pressure = p;
+        }
+    }
+    if let Ok(v) = config.get_param::<String>("QUOTA_ROUTER_READONLY_OFFLOAD_PRESSURE") {
+        if let Ok(p) = v.trim().parse::<f64>() {
+            routing_config.readonly_offload_pressure = p;
         }
     }
 

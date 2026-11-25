@@ -1840,6 +1840,61 @@ export function OpenDuckConfigPanel({ api, isConnected }: OpenDuckConfigPanelPro
                   </label>
 
                   <label>
+                    <span>{t('config.quotaRouter.readonlyOffloadPressure')}</span>
+                    <input
+                      value={quotaRouterDraft.readonlyOffloadPressure}
+                      disabled={
+                        saving === 'quota-router' ||
+                        quotaRouterDraft.fromEnvKeys.has(
+                          QUOTA_ROUTER_CONFIG_KEYS.readonlyOffloadPressure,
+                        )
+                      }
+                      onChange={(e) =>
+                        setQuotaRouterDraft({
+                          ...quotaRouterDraft,
+                          readonlyOffloadPressure: e.target.value,
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    <span>{t('config.quotaRouter.auxiliaryOffloadPressure')}</span>
+                    <input
+                      value={quotaRouterDraft.auxiliaryOffloadPressure}
+                      disabled={
+                        saving === 'quota-router' ||
+                        quotaRouterDraft.fromEnvKeys.has(
+                          QUOTA_ROUTER_CONFIG_KEYS.auxiliaryOffloadPressure,
+                        )
+                      }
+                      onChange={(e) =>
+                        setQuotaRouterDraft({
+                          ...quotaRouterDraft,
+                          auxiliaryOffloadPressure: e.target.value,
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    <span>{t('config.quotaRouter.mainLoopBoost')}</span>
+                    <input
+                      value={quotaRouterDraft.mainLoopBoost}
+                      disabled={
+                        saving === 'quota-router' ||
+                        quotaRouterDraft.fromEnvKeys.has(QUOTA_ROUTER_CONFIG_KEYS.mainLoopBoost)
+                      }
+                      onChange={(e) =>
+                        setQuotaRouterDraft({
+                          ...quotaRouterDraft,
+                          mainLoopBoost: e.target.value,
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label>
                     <span>{t('config.quotaRouter.pollIntervalSeconds')}</span>
                     <input
                       value={quotaRouterDraft.pollIntervalSeconds}

@@ -179,10 +179,15 @@ For each active window $w$ (`session`, `weekly`, `monthly`):
 
 > **Smooth Weighted Round-Robin (Deficit Counter):** Rather than pure random coin flips, a deterministic Smooth WRR / deficit counter distributes requests evenly (e.g., a 70/30 split cleanly interleaves 7 Ark and 3 NVIDIA calls per 10 requests without clumping).
 
-#### Step 3: Task-Importance Tiering
-Within the overall blend ratio, direct scarce Ark quota to the requests that benefit most:
-- **`RequestPurpose::Auxiliary`** (session naming, compaction/summarization, lightweight classification): Prefer NVIDIA directly once $P_{\text{ark}} \ge 0.30$.
-- **`RequestPurpose::MainLoop`**: Follow the smooth weighted blend; optionally apply a positive weight boost (e.g., `+0.2`) to Ark for complex turns (multi-tool chains, long context, or retries after tool errors).
+#### Step 3: Task-Importance Tiering & Read-Only Offloading
+Within the overall blend ratio, direct scarce primary quota to the requests that benefit most while avoiding cross-model ping-ponging inside multi-step coding loops:
+- **`TaskTier::ReadOnly`** (`QUOTA_ROUTER_READONLY_OFFLOAD_PRESSURE`, default `0.00`): Classified by `TaskTier::from_request(messages, tools)` when `tools` is non-empty and every tool is read-only (`read_file`, `list_dir`, `grep_search`, `find_by_name`, `view_file`, `view_file_outline`, `view_code_item`, `glob`, `search_files`, `search_web`, `read`). Routes to `Secondary` whenever $P_{\text{primary}} \ge \text{readonly\_offload\_pressure}$ (defaulting to always prefer `Secondary` when healthy and within RPM limits, with automatic fallback to `Primary` on soft/hard RPM limits or cooldown).
+- **`TaskTier::Auxiliary`** (`QUOTA_ROUTER_AUXILIARY_OFFLOAD_PRESSURE`, default `0.30`): Lightweight non-tool requests (session naming, compaction/summarization, `complete()` calls). Offloads to `Secondary` once $P_{\text{primary}} \ge \text{auxiliary\_offload\_pressure}$.
+- **`TaskTier::MainLoop` (Sticky Complex Loops vs. Smooth WRR)**:
+  - **Complex `MainLoop`** (write/`shell` tools enabled and `messages.len() >= 6`): Stays **sticky on `Primary`** (`primary_weight = 1.0`) until `primary_exhausted` (or reactive `429`/cooldown fallback), preventing mid-trajectory model switching between incompatible edits.
+  - **Non-complex `MainLoop`**: Follows the smooth weighted blend (`pressure_to_primary_weight`). `QUOTA_ROUTER_MAIN_LOOP_BOOST` (default `0.20`) is retained as a policy configuration field.
+
+**Harness Subtask Tool Scoping:** In `openduck-harness`, `SubtaskSpec` supports `read_only: bool` (default `false`). Synthesized `"Discover the change"` subtasks (`crates/openduck-harness/src/project/task_draft.rs`) set `.with_read_only(true)`, causing `HarnessRuntime::run_session_loop` (`crates/openduck-harness/src/runtime.rs`) to filter `active_tools` to read-only tools so discovery steps automatically route to `Secondary` without prompt heuristics.
 
 #### Step 4: NVIDIA 40 RPM Local Admission Control & Spillback
 To strictly respect NVIDIA's 40 requests/minute limit, `QuotaRouterProvider` maintains a `SlidingWindowRateLimiter`:
@@ -261,6 +266,7 @@ Extend `ProviderRoutingStatus` (`crates/openduck-provider-types/src/base.rs`) wi
 - `quota_summary`: Latest quota summary per backend (e.g., `ark: weekly 13.3% / monthly 6.7%, nvidia: 12/40 rpm`).
 - `current_weights`: Current dynamic routing weights (e.g., `{"ark": 0.85, "nvidia": 0.15}`).
 - Optional CLI commands: `openduck quota status`, `openduck quota refresh`, and `openduck quota plugins` for inspecting live quotas and debugging custom plugins.
+- **Web Hub (`ui/hub`)**: **Settings → Quota Router** (`ui/hub/src/quotaRouterConfig.ts`, `ui/hub/src/components/OpenDuckConfigPanel.tsx`) exposes mode, provider/model selection, probe settings, secondary RPM limits, pressure thresholds (`QUOTA_ROUTER_SOFT_PRESSURE`, `QUOTA_ROUTER_TIGHT_PRESSURE`, `QUOTA_ROUTER_EXHAUST_PRESSURE`), and policy offload/boost thresholds (`QUOTA_ROUTER_READONLY_OFFLOAD_PRESSURE`, `QUOTA_ROUTER_AUXILIARY_OFFLOAD_PRESSURE`, `QUOTA_ROUTER_MAIN_LOOP_BOOST`) with `0`–`1` validation and `en`/`zh` localization.
 
 ---
 

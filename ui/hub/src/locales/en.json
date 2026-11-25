@@ -222,6 +222,9 @@
       "softPressure": "Soft pressure threshold",
       "tightPressure": "Tight pressure threshold",
       "exhaustPressure": "Exhaust pressure threshold",
+      "readonlyOffloadPressure": "Read-only offload pressure",
+      "auxiliaryOffloadPressure": "Auxiliary offload pressure",
+      "mainLoopBoost": "Main loop boost",
       "pollIntervalSeconds": "Poll interval (seconds)",
       "stateFile": "State cache file (optional)",
       "save": "Save quota router",
@@ -231,6 +234,7 @@
       "primaryRequired": "Primary provider and model are required.",
       "secondaryRequired": "Secondary provider and model are required.",
       "invalidPressure": "Pressure thresholds must satisfy 0 < soft < tight < exhaust <= 1.",
+      "invalidPolicyRatio": "Offload pressure and boost values must be between 0 and 1.",
       "invalidRpm": "RPM thresholds must be positive integers with soft <= hard <= limit.",
       "invalidPollInterval": "Poll interval must be an integer >= 10 seconds."
     },

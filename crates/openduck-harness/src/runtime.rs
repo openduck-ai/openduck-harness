@@ -52,6 +52,23 @@ fn sanitize_task_id_for_filename(task_id: &str) -> String {
 }
 
 /// Workspace path for the scratch notes-plan file owned by one harness task.
+pub fn is_readonly_tool_name(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "read_file"
+            | "list_dir"
+            | "grep_search"
+            | "find_by_name"
+            | "view_file"
+            | "view_file_outline"
+            | "view_code_item"
+            | "glob"
+            | "search_files"
+            | "search_web"
+            | "read"
+    )
+}
+
 pub fn task_notes_plan_path(task_id: &str) -> String {
     format!(
         ".agent/notes-plan-{}.md",
@@ -62,6 +79,7 @@ pub fn task_notes_plan_path(task_id: &str) -> String {
 struct SessionTaskIds<'a> {
     active: &'a str,
     notes: &'a str,
+    read_only: bool,
 }
 
 pub type StepObserver = Arc<dyn Fn(&[TrajectoryStep]) + Send + Sync>;
@@ -1208,6 +1226,7 @@ impl<P: AgentPolicy, S: SandboxDriver> AgentHarness<P, S> {
                 SessionTaskIds {
                     active: &task.id,
                     notes: &task.id,
+                    read_only: false,
                 },
                 &initial_user_prompt,
                 max_steps,
@@ -1397,6 +1416,7 @@ impl<P: AgentPolicy, S: SandboxDriver> AgentHarness<P, S> {
                     SessionTaskIds {
                         active: &subtask.id,
                         notes: &task.id,
+                        read_only: subtask.read_only,
                     },
                     &subtask_prompt,
                     subtask_max_turns,
@@ -1604,6 +1624,7 @@ impl<P: AgentPolicy, S: SandboxDriver> AgentHarness<P, S> {
     )> {
         let step_task_id = task_ids.active;
         let notes_task_id = task_ids.notes;
+        let read_only = task_ids.read_only;
         self.current_advisor_scope = step_task_id.to_string();
         let mut context =
             HarnessContextView::new(session_id, self.sandbox.workspace_root().to_path_buf());
@@ -1647,13 +1668,29 @@ impl<P: AgentPolicy, S: SandboxDriver> AgentHarness<P, S> {
         let notes_path = task_notes_plan_path(notes_task_id);
         let mut last_notes = self.sandbox.read_file(Path::new(&notes_path)).await.ok();
 
+        let active_tools: Vec<ToolDefinition> = if read_only {
+            let filtered: Vec<ToolDefinition> = self
+                .tools
+                .iter()
+                .filter(|t| is_readonly_tool_name(&t.name))
+                .cloned()
+                .collect();
+            if filtered.is_empty() {
+                self.tools.clone()
+            } else {
+                filtered
+            }
+        } else {
+            self.tools.clone()
+        };
+
         for step_idx in 0..max_steps {
             context.step_count = step_idx + 1;
             let step_start = Instant::now();
             let step_number = step_prefix.len() + step_idx + 1;
 
             let (action, step_telemetry) =
-                match self.policy.step_detailed(&context, &self.tools).await {
+                match self.policy.step_detailed(&context, &active_tools).await {
                     Ok(res) => res,
                     Err(e) => {
                         let err_str = format!("{e:#}");

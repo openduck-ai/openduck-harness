@@ -222,6 +222,9 @@
       "softPressure": "软压力阈值",
       "tightPressure": "紧张压力阈值",
       "exhaustPressure": "耗尽压力阈值",
+      "readonlyOffloadPressure": "只读步骤分流压力阈值",
+      "auxiliaryOffloadPressure": "辅助请求分流压力阈值",
+      "mainLoopBoost": "主循环权重加成",
       "pollIntervalSeconds": "轮询间隔（秒）",
       "stateFile": "状态缓存文件（可选）",
       "save": "保存配额路由配置",
@@ -231,6 +234,7 @@
       "primaryRequired": "请填写主提供商与主模型。",
       "secondaryRequired": "请填写备用提供商与备用模型。",
       "invalidPressure": "压力阈值必须满足 0 < soft < tight < exhaust <= 1。",
+      "invalidPolicyRatio": "分流压力阈值与加成比例必须在 0 到 1 之间。",
       "invalidRpm": "RPM 阈值必须为正整数且满足 soft <= hard <= limit。",
       "invalidPollInterval": "轮询间隔必须为不小于 10 的整数秒。"
     },

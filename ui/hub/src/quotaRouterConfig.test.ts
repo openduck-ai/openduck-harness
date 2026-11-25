@@ -37,6 +37,9 @@ test('quotaRouterDraftFromDocument applies defaults and tracks fromEnv keys', ()
   assert.equal(draft.mode, 'pin:ark')
   assert.equal(draft.primaryProvider, 'ark')
   assert.equal(draft.secondaryRpm, '30')
+  assert.equal(draft.readonlyOffloadPressure, '0.00')
+  assert.equal(draft.auxiliaryOffloadPressure, '0.30')
+  assert.equal(draft.mainLoopBoost, '0.20')
   assert.equal(draft.fromEnvKeys.has(QUOTA_ROUTER_CONFIG_KEYS.mode), true)
   assert.equal(draft.fromEnvKeys.has(QUOTA_ROUTER_CONFIG_KEYS.secondaryRpm), false)
 })
@@ -59,6 +62,10 @@ test('validateQuotaRouterDraft validates pressure bands, RPM, poll interval, and
   )
   assert.throws(
     () => validateQuotaRouterDraft({ ...valid, pollIntervalSeconds: '5' }),
+    ConfigValidationError,
+  )
+  assert.throws(
+    () => validateQuotaRouterDraft({ ...valid, readonlyOffloadPressure: '1.2' }),
     ConfigValidationError,
   )
 })

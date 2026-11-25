@@ -142,6 +142,10 @@ pub struct SubtaskExpectedOutput {
     pub expected_content: Option<String>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtaskSpec {
@@ -154,6 +158,8 @@ pub struct SubtaskSpec {
     pub max_turns: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exploration_budget: Option<usize>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
     #[serde(
         default,
         alias = "expected_outputs",
@@ -175,6 +181,7 @@ impl SubtaskSpec {
             target_files: None,
             max_turns: None,
             exploration_budget: None,
+            read_only: false,
             expected_outputs: None,
         }
     }
@@ -186,6 +193,11 @@ impl SubtaskSpec {
 
     pub fn with_max_turns(mut self, turns: usize) -> Self {
         self.max_turns = Some(turns);
+        self
+    }
+
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
         self
     }
 

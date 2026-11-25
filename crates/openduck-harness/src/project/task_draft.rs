@@ -850,6 +850,7 @@ fn synthesize_phases(
         format!("Find the files and interfaces this task must change.\n\n{prompt}"),
     )
     .with_max_turns(turns[0])
+    .with_read_only(true)
     .with_expected_outputs(vec![SubtaskExpectedOutput {
         description: "The final answer names the files and interfaces this task will change."
             .to_string(),

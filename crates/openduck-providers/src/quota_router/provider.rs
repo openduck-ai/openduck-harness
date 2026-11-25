@@ -210,7 +210,7 @@ impl QuotaRouterProvider {
         tools: &[Tool],
         purpose: RequestPurpose,
     ) -> Result<MessageStream, ProviderError> {
-        let (detected_tier, is_complex) = TaskTier::from_messages(messages, !tools.is_empty());
+        let (detected_tier, is_complex) = TaskTier::from_request(messages, tools);
         let tier = match purpose {
             RequestPurpose::Auxiliary => TaskTier::Auxiliary,
             RequestPurpose::MainLoop => detected_tier,
@@ -632,5 +632,78 @@ mod tests {
         assert_eq!(primary_mock.calls.load(Ordering::Relaxed), 1);
         assert_eq!(secondary_mock.calls.load(Ordering::Relaxed), 1);
         assert!(router.routing_status().is_some());
+    }
+
+    #[tokio::test]
+    async fn test_quota_router_prefers_secondary_for_readonly_tools() {
+        let primary_mock = Arc::new(MockBackend::new("ark", "doubao-seed-2.0-code", false));
+        let secondary_mock = Arc::new(MockBackend::new("nvidia", "nemotron", false));
+
+        let store = Arc::new(QuotaStateStore::new());
+        store
+            .update_quota(QuotaSnapshot {
+                provider_id: "ark".to_string(),
+                plan_status: Some("Running".to_string()),
+                health: QuotaHealth::Healthy,
+                windows: vec![QuotaWindow {
+                    name: "weekly".to_string(),
+                    used_ratio: 0.10,
+                    used: Some(10.0),
+                    limit: Some(100.0),
+                    unit: QuotaUnit::Percent,
+                    reset_at: None,
+                    window_secs: Some(604_800),
+                }],
+                fetched_at: Utc::now(),
+                stale_after_secs: 600,
+                source: QuotaSource::RemotePoll,
+                raw_summary: None,
+            })
+            .await;
+
+        let limiter = Arc::new(LocalRateLimiter::new(
+            RateLimitConfig::with_thresholds(40, 34, 38, Duration::from_secs(60)),
+            None,
+        ));
+
+        let router = QuotaRouterProvider::builder()
+            .primary_id("ark")
+            .secondary_id("nvidia")
+            .primary_target(CandidateTarget {
+                provider: primary_mock.clone(),
+                model_config: primary_mock.model_cfg.clone(),
+            })
+            .secondary_target(CandidateTarget {
+                provider: secondary_mock.clone(),
+                model_config: secondary_mock.model_cfg.clone(),
+            })
+            .rate_limiter(limiter)
+            .quota_store(store)
+            .build()
+            .unwrap();
+
+        let readonly_tools = vec![
+            Tool::new("read_file", "read", serde_json::Map::new()),
+            Tool::new("grep_search", "grep", serde_json::Map::new()),
+        ];
+        let stream_ro = router
+            .stream(&ModelConfig::new("auto"), "", &[], &readonly_tools)
+            .await
+            .unwrap();
+        let (msg_ro, _) = collect_stream(stream_ro).await.unwrap();
+        assert!(msg_ro.as_concat_text().contains("from nvidia"));
+
+        let write_tools = vec![
+            Tool::new("read_file", "read", serde_json::Map::new()),
+            Tool::new("shell", "shell", serde_json::Map::new()),
+        ];
+        let stream_rw = router
+            .stream(&ModelConfig::new("auto"), "", &[], &write_tools)
+            .await
+            .unwrap();
+        let (msg_rw, _) = collect_stream(stream_rw).await.unwrap();
+        assert!(msg_rw.as_concat_text().contains("from ark"));
+        assert_eq!(secondary_mock.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(primary_mock.calls.load(Ordering::Relaxed), 1);
     }
 }

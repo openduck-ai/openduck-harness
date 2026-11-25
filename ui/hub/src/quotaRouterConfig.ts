@@ -16,6 +16,9 @@ export const QUOTA_ROUTER_CONFIG_KEYS = {
   softPressure: 'QUOTA_ROUTER_SOFT_PRESSURE',
   tightPressure: 'QUOTA_ROUTER_TIGHT_PRESSURE',
   exhaustPressure: 'QUOTA_ROUTER_EXHAUST_PRESSURE',
+  mainLoopBoost: 'QUOTA_ROUTER_MAIN_LOOP_BOOST',
+  auxiliaryOffloadPressure: 'QUOTA_ROUTER_AUXILIARY_OFFLOAD_PRESSURE',
+  readonlyOffloadPressure: 'QUOTA_ROUTER_READONLY_OFFLOAD_PRESSURE',
   pollIntervalSeconds: 'QUOTA_ROUTER_POLL_INTERVAL_SECONDS',
   stateFile: 'QUOTA_ROUTER_STATE_FILE',
 } as const
@@ -34,6 +37,9 @@ export interface QuotaRouterDraft {
   softPressure: string
   tightPressure: string
   exhaustPressure: string
+  mainLoopBoost: string
+  auxiliaryOffloadPressure: string
+  readonlyOffloadPressure: string
   pollIntervalSeconds: string
   stateFile: string
   fromEnvKeys: ReadonlySet<string>
@@ -75,6 +81,17 @@ export function quotaRouterDraftFromDocument(doc: AppConfigDocument): QuotaRoute
     softPressure: readEntryString(doc, QUOTA_ROUTER_CONFIG_KEYS.softPressure, '0.50'),
     tightPressure: readEntryString(doc, QUOTA_ROUTER_CONFIG_KEYS.tightPressure, '0.80'),
     exhaustPressure: readEntryString(doc, QUOTA_ROUTER_CONFIG_KEYS.exhaustPressure, '0.92'),
+    mainLoopBoost: readEntryString(doc, QUOTA_ROUTER_CONFIG_KEYS.mainLoopBoost, '0.20'),
+    auxiliaryOffloadPressure: readEntryString(
+      doc,
+      QUOTA_ROUTER_CONFIG_KEYS.auxiliaryOffloadPressure,
+      '0.30',
+    ),
+    readonlyOffloadPressure: readEntryString(
+      doc,
+      QUOTA_ROUTER_CONFIG_KEYS.readonlyOffloadPressure,
+      '0.00',
+    ),
     pollIntervalSeconds: readEntryString(
       doc,
       QUOTA_ROUTER_CONFIG_KEYS.pollIntervalSeconds,
@@ -110,6 +127,15 @@ export function validateQuotaRouterDraft(draft: QuotaRouterDraft): void {
     exhaust > 1
   ) {
     throw new ConfigValidationError('config.quotaRouter.invalidPressure')
+  }
+
+  const mainLoopBoost = Number(draft.mainLoopBoost.trim())
+  const auxiliaryOffload = Number(draft.auxiliaryOffloadPressure.trim())
+  const readonlyOffload = Number(draft.readonlyOffloadPressure.trim())
+  for (const ratio of [mainLoopBoost, auxiliaryOffload, readonlyOffload]) {
+    if (Number.isNaN(ratio) || ratio < 0 || ratio > 1) {
+      throw new ConfigValidationError('config.quotaRouter.invalidPolicyRatio')
+    }
   }
 
   const rpm = Number(draft.secondaryRpm.trim())
@@ -151,6 +177,15 @@ export function quotaRouterEntriesToUpsert(
     [QUOTA_ROUTER_CONFIG_KEYS.softPressure, draft.softPressure.trim() || '0.50'],
     [QUOTA_ROUTER_CONFIG_KEYS.tightPressure, draft.tightPressure.trim() || '0.80'],
     [QUOTA_ROUTER_CONFIG_KEYS.exhaustPressure, draft.exhaustPressure.trim() || '0.92'],
+    [QUOTA_ROUTER_CONFIG_KEYS.mainLoopBoost, draft.mainLoopBoost.trim() || '0.20'],
+    [
+      QUOTA_ROUTER_CONFIG_KEYS.auxiliaryOffloadPressure,
+      draft.auxiliaryOffloadPressure.trim() || '0.30',
+    ],
+    [
+      QUOTA_ROUTER_CONFIG_KEYS.readonlyOffloadPressure,
+      draft.readonlyOffloadPressure.trim() || '0.00',
+    ],
     [QUOTA_ROUTER_CONFIG_KEYS.pollIntervalSeconds, draft.pollIntervalSeconds.trim() || '90'],
     [QUOTA_ROUTER_CONFIG_KEYS.stateFile, draft.stateFile.trim() || null],
   ]

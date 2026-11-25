@@ -1,6 +1,7 @@
 use crate::conversation::message::Message;
 use crate::quota::snapshot::{QuotaHealth, QuotaSnapshot, QuotaStateSnapshot, QuotaWindow};
 use chrono::{DateTime, Utc};
+use rmcp::model::Tool;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use std::sync::Mutex;
@@ -10,7 +11,25 @@ use std::sync::Mutex;
 pub enum TaskTier {
     #[default]
     MainLoop,
+    ReadOnly,
     Auxiliary,
+}
+
+pub fn is_readonly_tool_name(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "read_file"
+            | "list_dir"
+            | "grep_search"
+            | "find_by_name"
+            | "view_file"
+            | "view_file_outline"
+            | "view_code_item"
+            | "glob"
+            | "search_files"
+            | "search_web"
+            | "read"
+    )
 }
 
 impl TaskTier {
@@ -23,6 +42,19 @@ impl TaskTier {
         }
         let is_complex = has_tools && messages.len() >= 6;
         (TaskTier::MainLoop, is_complex)
+    }
+
+    pub fn from_request(messages: &[Message], tools: &[Tool]) -> (Self, bool) {
+        if tools.is_empty() {
+            return Self::from_messages(messages, false);
+        }
+        if tools
+            .iter()
+            .all(|tool| is_readonly_tool_name(tool.name.as_ref()))
+        {
+            return (TaskTier::ReadOnly, false);
+        }
+        Self::from_messages(messages, true)
     }
 }
 
@@ -74,6 +106,8 @@ pub struct QuotaRoutingConfig {
     pub exhaust_pressure: f64,
     #[serde(default = "default_auxiliary_offload_pressure")]
     pub auxiliary_offload_pressure: f64,
+    #[serde(default = "default_readonly_offload_pressure")]
+    pub readonly_offload_pressure: f64,
     #[serde(default = "default_pacing_enabled")]
     pub pacing_enabled: bool,
     #[serde(default = "default_main_loop_boost")]
@@ -96,6 +130,9 @@ fn default_exhaust_pressure() -> f64 {
 fn default_auxiliary_offload_pressure() -> f64 {
     0.30
 }
+fn default_readonly_offload_pressure() -> f64 {
+    0.0
+}
 fn default_pacing_enabled() -> bool {
     true
 }
@@ -117,6 +154,7 @@ impl Default for QuotaRoutingConfig {
             tight_pressure: default_tight_pressure(),
             exhaust_pressure: default_exhaust_pressure(),
             auxiliary_offload_pressure: default_auxiliary_offload_pressure(),
+            readonly_offload_pressure: default_readonly_offload_pressure(),
             pacing_enabled: default_pacing_enabled(),
             main_loop_boost: default_main_loop_boost(),
             cooldown_secs: default_cooldown_secs(),
@@ -286,14 +324,13 @@ impl QuotaRoutingPolicy {
 
         let mut primary_weight = if exhausted
             || (tier == TaskTier::Auxiliary && pressure >= self.config.auxiliary_offload_pressure)
+            || (tier == TaskTier::ReadOnly && pressure >= self.config.readonly_offload_pressure)
         {
             0.0
+        } else if tier == TaskTier::MainLoop && is_complex {
+            1.0
         } else {
-            let mut w = self.pressure_to_primary_weight(pressure);
-            if tier == TaskTier::MainLoop && is_complex && w > 0.0 {
-                w = (w + self.config.main_loop_boost).min(1.0);
-            }
-            w
+            self.pressure_to_primary_weight(pressure)
         };
 
         primary_weight = primary_weight.clamp(0.0, 1.0);
@@ -430,6 +467,53 @@ mod tests {
             d.primary_pressure > 0.50,
             "expected pacing boost, got {}",
             d.primary_pressure
+        );
+    }
+
+    #[test]
+    fn test_readonly_offloads_and_complex_mainloop_stays_sticky() {
+        let policy = QuotaRoutingPolicy::new(QuotaRoutingConfig::default(), "ark", "nvidia");
+        let snap_low = make_ark_snapshot(0.10, None, None);
+        let d_ro = policy.decide(&snap_low, TaskTier::ReadOnly, false);
+        assert_eq!(d_ro.chosen, ChosenBackend::Secondary);
+
+        let snap_tight = make_ark_snapshot(0.85, None, None);
+        for _ in 0..10 {
+            let d_main = policy.decide(&snap_tight, TaskTier::MainLoop, true);
+            assert_eq!(d_main.chosen, ChosenBackend::Primary);
+        }
+
+        let snap_exhausted = make_ark_snapshot(0.95, None, None);
+        let d_exh = policy.decide(&snap_exhausted, TaskTier::MainLoop, true);
+        assert_eq!(d_exh.chosen, ChosenBackend::Secondary);
+    }
+
+    #[test]
+    fn test_task_tier_from_request_readonly_detection() {
+        let readonly_tools = vec![
+            Tool::new("read_file", "read", serde_json::Map::new()),
+            Tool::new("grep_search", "grep", serde_json::Map::new()),
+        ];
+        assert_eq!(
+            TaskTier::from_request(&[], &readonly_tools),
+            (TaskTier::ReadOnly, false)
+        );
+
+        let write_tools = vec![
+            Tool::new("read_file", "read", serde_json::Map::new()),
+            Tool::new("shell", "shell", serde_json::Map::new()),
+        ];
+        let msgs = vec![
+            Message::user().with_text("1"),
+            Message::assistant().with_text("2"),
+            Message::user().with_text("3"),
+            Message::assistant().with_text("4"),
+            Message::user().with_text("5"),
+            Message::assistant().with_text("6"),
+        ];
+        assert_eq!(
+            TaskTier::from_request(&msgs, &write_tools),
+            (TaskTier::MainLoop, true)
         );
     }
 }
