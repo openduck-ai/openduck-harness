@@ -22,7 +22,7 @@ impl CacheSemantics {
     /// cache.
     pub fn for_model(provider_name: &str, model_name: &str) -> Self {
         match provider_name {
-            "anthropic" | "minimax" | "zai" | "kimi_code" => {
+            "anthropic" | "minimax" | "zai" | "kimi_code" | "dashscope" => {
                 CacheSemantics::ExplicitBreakpoints { max_breakpoints: 4 }
             }
             "aws_bedrock" | "databricks" | "gcp_vertex_ai" if model_name.contains("claude") => {
@@ -39,7 +39,7 @@ impl CacheSemantics {
                 }
             }
             "moonshot" | "custom_deepseek" | "groq" | "together" | "fireworks-ai" | "mistral"
-            | "zhipu" | "alibaba" => CacheSemantics::ImplicitTolerant,
+            | "zhipu" | "alibaba" | "aliyun" => CacheSemantics::ImplicitTolerant,
             "snowflake" | "sagemaker_tgi" => CacheSemantics::Uncached,
             _ => CacheSemantics::ImplicitStrict,
         }
@@ -121,6 +121,7 @@ mod tests {
         let explicit = CacheSemantics::ExplicitBreakpoints { max_breakpoints: 4 };
         for (provider, model, expected) in [
             ("anthropic", "claude-sonnet-4-5", explicit),
+            ("dashscope", "auto", explicit),
             ("kimi_code", "kimi-for-coding", explicit),
             ("aws_bedrock", "anthropic.claude-sonnet-4-5", explicit),
             ("minimax", "MiniMax-M2.5", explicit),

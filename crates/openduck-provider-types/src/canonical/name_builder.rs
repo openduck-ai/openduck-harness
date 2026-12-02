@@ -55,6 +55,8 @@ pub fn map_provider_name(provider: &str) -> &str {
         "opencode_go" => "opencode-go",
         "ollama_cloud" => "ollama-cloud",
         "kimi_code" => "kimi-for-coding",
+        "aliyun" => "alibaba-cn",
+        "dashscope" => "alibaba-token-plan-cn",
         _ => provider,
     }
 }
@@ -543,6 +545,23 @@ mod tests {
         assert_eq!(
             map_to_canonical_model("zhipu", "glm-5", r),
             Some("zhipuai/glm-5".to_string())
+        );
+
+        // === Aliyun (Bailian) ===
+        assert_eq!(
+            map_to_canonical_model("aliyun", "qwen3.7-plus", r),
+            Some("alibaba-cn/qwen3.7-plus".to_string())
+        );
+        assert_eq!(
+            map_to_canonical_model("aliyun", "qwen-plus", r),
+            Some("alibaba-cn/qwen-plus".to_string())
+        );
+
+        // === DashScope (Token Plan) ===
+        assert_eq!(map_provider_name("dashscope"), "alibaba-token-plan-cn");
+        assert_eq!(
+            map_to_canonical_model("dashscope", "qwen3.6-flash", r),
+            Some("alibaba-token-plan-cn/qwen3.6-flash".to_string())
         );
 
         // === Kimi Code ===

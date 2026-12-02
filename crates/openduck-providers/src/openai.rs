@@ -147,6 +147,7 @@ pub struct OpenAiProvider {
     dynamic_models: Option<bool>,
     skip_canonical_filtering: bool,
     preserve_thinking_context: bool,
+    model_catalog_url: Option<String>,
     pub session_id: String,
     #[serde(skip)]
     n_ctx_cache: Arc<Mutex<HashMap<String, Option<usize>>>>,
@@ -169,6 +170,7 @@ pub struct OpenAiProviderBuilder {
     dynamic_models: Option<bool>,
     skip_canonical_filtering: bool,
     preserve_thinking_context: bool,
+    model_catalog_url: Option<String>,
     session_id: Option<String>,
 }
 
@@ -186,6 +188,7 @@ impl OpenAiProviderBuilder {
             dynamic_models: None,
             skip_canonical_filtering: false,
             preserve_thinking_context: false,
+            model_catalog_url: None,
             session_id: None,
         }
     }
@@ -258,6 +261,11 @@ impl OpenAiProviderBuilder {
         self
     }
 
+    pub fn model_catalog_url(mut self, model_catalog_url: Option<String>) -> Self {
+        self.model_catalog_url = model_catalog_url;
+        self
+    }
+
     pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
         self.session_id = Some(session_id.into());
         self
@@ -279,6 +287,7 @@ impl OpenAiProviderBuilder {
             dynamic_models: self.dynamic_models,
             skip_canonical_filtering: self.skip_canonical_filtering,
             preserve_thinking_context: self.preserve_thinking_context,
+            model_catalog_url: self.model_catalog_url,
             session_id,
             n_ctx_cache: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -387,6 +396,7 @@ impl OpenAiProvider {
             dynamic_models: None,
             skip_canonical_filtering: false,
             preserve_thinking_context: false,
+            model_catalog_url: None,
             session_id: uuid::Uuid::new_v4().to_string(),
             n_ctx_cache: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -443,6 +453,7 @@ impl OpenAiProvider {
     /// Providers known to reject `max_completion_tokens` and require
     /// the legacy `max_tokens` field instead.
     const PROVIDERS_NEEDING_MAX_TOKENS_REMAP: &[&str] = &[
+        "aliyun",
         "cerebras",
         "custom_deepseek",
         "groq",
@@ -610,6 +621,118 @@ impl OpenAiProvider {
         parse_model_ids(&json)
     }
 
+    async fn fetch_catalog_models(&self) -> Option<Vec<ModelInfo>> {
+        let catalog_url = self.model_catalog_url.as_deref()?.trim();
+        if catalog_url.is_empty() {
+            return None;
+        }
+
+        let body = if catalog_url.starts_with("http://") || catalog_url.starts_with("https://") {
+            let client = match reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(15))
+                .build()
+            {
+                Ok(client) => client,
+                Err(err) => {
+                    tracing::warn!(
+                        provider = %self.name,
+                        error = %err,
+                        "failed to build HTTP client for model catalog"
+                    );
+                    return None;
+                }
+            };
+            match client.get(catalog_url).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.text().await {
+                    Ok(text) => text,
+                    Err(err) => {
+                        tracing::warn!(
+                            provider = %self.name,
+                            url = %catalog_url,
+                            error = %err,
+                            "failed to read model catalog response"
+                        );
+                        return None;
+                    }
+                },
+                Ok(resp) => {
+                    tracing::warn!(
+                        provider = %self.name,
+                        url = %catalog_url,
+                        status = %resp.status(),
+                        "model catalog URL returned non-success status"
+                    );
+                    return None;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        provider = %self.name,
+                        url = %catalog_url,
+                        error = %err,
+                        "failed to fetch model catalog URL"
+                    );
+                    return None;
+                }
+            }
+        } else {
+            let path = catalog_url.strip_prefix("file://").unwrap_or(catalog_url);
+            match tokio::fs::read_to_string(path).await {
+                Ok(text) => text,
+                Err(err) => {
+                    tracing::warn!(
+                        provider = %self.name,
+                        path = %path,
+                        error = %err,
+                        "failed to read local model catalog file"
+                    );
+                    return None;
+                }
+            }
+        };
+
+        match parse_model_catalog_json(&body) {
+            Ok(models) => Some(models),
+            Err(err) => {
+                tracing::warn!(
+                    provider = %self.name,
+                    catalog = %catalog_url,
+                    error = %err,
+                    "failed to parse model catalog JSON"
+                );
+                None
+            }
+        }
+    }
+
+    async fn fetch_merged_model_info(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        let catalog_models = self.fetch_catalog_models().await;
+        let has_fallback = self.custom_models.is_some() || catalog_models.is_some();
+
+        let api_ids = if self.dynamic_models == Some(false) && has_fallback {
+            None
+        } else {
+            match self.fetch_models_from_api().await {
+                Ok(ids) => Some(ids),
+                Err(e) if e.is_endpoint_not_found() && has_fallback => {
+                    tracing::debug!(
+                        "Models endpoint not implemented for provider '{}' ({}), using predefined/catalog list",
+                        self.name,
+                        e
+                    );
+                    None
+                }
+                Err(e) => return Err(e),
+            }
+        };
+
+        Ok(merge_model_infos(
+            &self.name,
+            api_ids.as_deref(),
+            catalog_models.as_deref(),
+            self.custom_models.as_deref(),
+        ))
+    }
+
     /// llama.cpp and Ollama expose the actual allocated context window in the
     /// non-standard `meta.n_ctx` field of `/v1/models`. Returns `None` when absent
     /// (e.g. real OpenAI).
@@ -640,6 +763,68 @@ fn parse_model_ids(json: &serde_json::Value) -> Result<Vec<String>, ProviderErro
         .collect();
     model_ids.sort();
     Ok(model_ids)
+}
+
+#[derive(serde::Deserialize)]
+struct ProviderModelCatalogPayload {
+    models: Vec<ModelInfo>,
+}
+
+fn parse_model_catalog_json(raw: &str) -> Result<Vec<ModelInfo>, serde_json::Error> {
+    if let Ok(payload) = serde_json::from_str::<ProviderModelCatalogPayload>(raw) {
+        return Ok(payload.models);
+    }
+    serde_json::from_str::<Vec<ModelInfo>>(raw)
+}
+
+fn upsert_model_info(
+    ordered_names: &mut Vec<String>,
+    by_name: &mut HashMap<String, ModelInfo>,
+    info: ModelInfo,
+) {
+    if !by_name.contains_key(&info.name) {
+        ordered_names.push(info.name.clone());
+    }
+    by_name.insert(info.name.clone(), info);
+}
+
+fn merge_model_infos(
+    provider_name: &str,
+    api_ids: Option<&[String]>,
+    catalog_models: Option<&[ModelInfo]>,
+    custom_models: Option<&[ModelInfo]>,
+) -> Vec<ModelInfo> {
+    let mut ordered_names: Vec<String> = Vec::new();
+    let mut by_name: HashMap<String, ModelInfo> = HashMap::new();
+
+    if let Some(models) = custom_models {
+        for model in models {
+            upsert_model_info(&mut ordered_names, &mut by_name, model.clone());
+        }
+    }
+
+    if let Some(models) = catalog_models {
+        for model in models {
+            upsert_model_info(&mut ordered_names, &mut by_name, model.clone());
+        }
+    }
+
+    if let Some(ids) = api_ids {
+        for id in ids {
+            if !by_name.contains_key(id) {
+                upsert_model_info(
+                    &mut ordered_names,
+                    &mut by_name,
+                    crate::base::model_info_for_provider_model(provider_name, id),
+                );
+            }
+        }
+    }
+
+    ordered_names
+        .into_iter()
+        .filter_map(|name| by_name.remove(&name))
+        .collect()
 }
 
 /// Extract `meta.n_ctx` for `model_name` from a `/v1/models` response body.
@@ -774,6 +959,15 @@ impl Provider for OpenAiProvider {
     }
 
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
+        if self.model_catalog_url.is_some() {
+            return Ok(self
+                .fetch_merged_model_info()
+                .await?
+                .into_iter()
+                .map(|m| m.name)
+                .collect());
+        }
+
         if let Some(custom_models) = &self.custom_models {
             let names: Vec<String> = custom_models.iter().map(|m| m.name.clone()).collect();
             if self.dynamic_models == Some(false) {
@@ -794,6 +988,83 @@ impl Provider for OpenAiProvider {
         }
 
         self.fetch_models_from_api().await
+    }
+
+    async fn fetch_supported_model_info(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        if self.model_catalog_url.is_some()
+            || self
+                .custom_models
+                .as_ref()
+                .is_some_and(|models| models.iter().any(|m| m.discount.is_some()))
+        {
+            return self.fetch_merged_model_info().await;
+        }
+
+        Ok(self
+            .fetch_supported_models()
+            .await?
+            .iter()
+            .map(|model_name| crate::base::model_info_for_provider_model(&self.name, model_name))
+            .collect())
+    }
+
+    async fn fetch_recommended_model_info(
+        &self,
+        toolshim: bool,
+    ) -> Result<Vec<ModelInfo>, ProviderError> {
+        let all_models = self.fetch_supported_model_info().await?;
+        if self.skip_canonical_filtering {
+            return Ok(all_models);
+        }
+
+        let registry = openduck_provider_types::canonical::CanonicalModelRegistry::bundled()
+            .map_err(|e| {
+                ProviderError::ExecutionError(format!("Failed to load canonical registry: {}", e))
+            })?;
+
+        let mut models_with_dates: Vec<(ModelInfo, Option<String>)> = all_models
+            .iter()
+            .filter_map(|info| {
+                let canonical_model = openduck_provider_types::canonical::map_to_canonical_model(
+                    &self.name, &info.name, registry,
+                )
+                .and_then(|canonical_id| {
+                    let (provider, model_name) = canonical_id.split_once('/')?;
+                    registry.get(provider, model_name)
+                });
+                let Some(canonical_model) = canonical_model else {
+                    return Some((info.clone(), None));
+                };
+
+                if !canonical_model
+                    .modalities
+                    .input
+                    .contains(&openduck_provider_types::canonical::Modality::Text)
+                {
+                    return None;
+                }
+
+                if !canonical_model.tool_call && !toolshim {
+                    return None;
+                }
+
+                Some((info.clone(), canonical_model.release_date.clone()))
+            })
+            .collect();
+
+        models_with_dates.sort_by(|a, b| match (&a.1, &b.1) {
+            (Some(date_a), Some(date_b)) => date_b.cmp(date_a),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.0.name.cmp(&b.0.name),
+        });
+
+        let recommended: Vec<ModelInfo> = models_with_dates.into_iter().map(|(m, _)| m).collect();
+        if recommended.is_empty() {
+            Ok(all_models)
+        } else {
+            Ok(recommended)
+        }
     }
 
     async fn stream(
@@ -991,7 +1262,8 @@ pub fn from_declarative_config(
         .custom_models(custom_models)
         .dynamic_models(config.dynamic_models)
         .skip_canonical_filtering(config.skip_canonical_filtering)
-        .preserve_thinking_context(config.preserves_thinking))
+        .preserve_thinking_context(config.preserves_thinking)
+        .model_catalog_url(config.model_catalog_url))
 }
 
 pub fn parse_custom_headers(s: String) -> HashMap<String, String> {
@@ -1049,6 +1321,7 @@ mod tests {
             dynamic_models: None,
             skip_canonical_filtering: false,
             preserve_thinking_context: false,
+            model_catalog_url: None,
             session_id: "test-session".to_string(),
             n_ctx_cache: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -1409,6 +1682,7 @@ mod tests {
             display_name: "Test OpenAI".to_string(),
             description: None,
             api_key_env: String::new(),
+            use_bearer_auth: false,
             base_url: base_url.to_string(),
             models: vec![crate::base::ModelInfo::new("test-model", 4096)],
             headers: None,
@@ -1427,6 +1701,7 @@ mod tests {
             emit_clear_thinking: false,
             setup: None,
             proxy: None,
+            model_catalog_url: None,
         }
     }
 
@@ -1533,6 +1808,7 @@ mod tests {
             dynamic_models: Some(true),
             skip_canonical_filtering: false,
             preserve_thinking_context: false,
+            model_catalog_url: None,
             session_id: "test-session".to_string(),
             n_ctx_cache: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -1886,5 +2162,72 @@ mod tests {
             .unwrap();
 
         assert_eq!(message.as_concat_text(), "Hello from OpenCode!");
+    }
+
+    #[tokio::test]
+    async fn fetch_supported_model_info_merges_updatable_catalog_and_discounts() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/v1/models"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "data": [
+                    { "id": "qwen3.7-plus" },
+                    { "id": "qwen-turbo" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/catalog.json"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "version": 1,
+                "models": [
+                    {
+                        "name": "qwen3.7-plus",
+                        "context_limit": 1000000,
+                        "reasoning": true,
+                        "discount": {
+                            "label": "限时5折",
+                            "rate": 0.5,
+                            "scope": "Token Plan"
+                        }
+                    },
+                    {
+                        "name": "glm-5",
+                        "context_limit": 200000,
+                        "reasoning": true,
+                        "discount": {
+                            "label": "限时免费体验",
+                            "rate": 0.0
+                        }
+                    }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let api_client = ApiClient::new_with_tls(server.uri(), AuthMethod::NoAuth, None).unwrap();
+        let provider = OpenAiProviderBuilder::new(api_client)
+            .name("aliyun")
+            .model_catalog_url(Some(format!("{}/catalog.json", server.uri())))
+            .build();
+
+        let models = provider.fetch_supported_model_info().await.unwrap();
+        let qwen_plus = models.iter().find(|m| m.name == "qwen3.7-plus").unwrap();
+        assert_eq!(qwen_plus.context_limit, 1_000_000);
+        assert!(qwen_plus.reasoning);
+        assert_eq!(
+            qwen_plus.discount.as_ref().map(|d| d.label.as_str()),
+            Some("限时5折")
+        );
+        assert_eq!(qwen_plus.discount.as_ref().and_then(|d| d.rate), Some(0.5));
+
+        let glm5 = models.iter().find(|m| m.name == "glm-5").unwrap();
+        assert_eq!(
+            glm5.discount.as_ref().map(|d| d.label.as_str()),
+            Some("限时免费体验")
+        );
+        assert!(models.iter().any(|m| m.name == "qwen-turbo"));
     }
 }

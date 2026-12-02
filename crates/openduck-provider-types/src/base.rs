@@ -286,6 +286,56 @@ pub fn default_context_limit() -> usize {
     crate::model::DEFAULT_CONTEXT_LIMIT
 }
 
+/// Limited-time discount or promotional pricing metadata for a model.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDiscount {
+    /// Human-readable label (e.g. "限时5折", "Free Preview", "Off-peak 50% off").
+    pub label: String,
+    /// Discount multiplier (e.g. 0.5 for 50% off, 0.0 for free).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f64>,
+    /// Optional discounted input cost per million tokens (or in `currency`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discounted_input_cost: Option<f64>,
+    /// Optional discounted output cost per million tokens (or in `currency`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discounted_output_cost: Option<f64>,
+    /// Optional ISO-8601 start timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<String>,
+    /// Optional ISO-8601 expiration timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<String>,
+    /// Optional recurring daily time window (e.g. "22:00-08:00 CST").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_window: Option<String>,
+    /// Optional plan or billing scope (e.g. "Token Plan", "Pay-as-you-go").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
+impl ModelDiscount {
+    /// Returns true if the discount is active at `now` based on `starts_at` and `ends_at`.
+    pub fn is_active_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        if let Some(starts_at) = self.starts_at.as_deref() {
+            if let Ok(start) = chrono::DateTime::parse_from_rfc3339(starts_at) {
+                if now < start.with_timezone(&chrono::Utc) {
+                    return false;
+                }
+            }
+        }
+        if let Some(ends_at) = self.ends_at.as_deref() {
+            if let Ok(end) = chrono::DateTime::parse_from_rfc3339(ends_at) {
+                if now > end.with_timezone(&chrono::Utc) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
 /// Information about a model's capabilities
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ModelInfo {
@@ -313,6 +363,9 @@ pub struct ModelInfo {
     /// Static params merged into the request body for this model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_params: Option<HashMap<String, Value>>,
+    /// Limited-time discount or promotional pricing metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discount: Option<ModelDiscount>,
 }
 
 impl ModelInfo {
@@ -329,6 +382,7 @@ impl ModelInfo {
             reasoning: false,
             thinking_preservation_format: None,
             request_params: None,
+            discount: None,
         }
     }
 
@@ -350,6 +404,7 @@ impl ModelInfo {
             reasoning: false,
             thinking_preservation_format: None,
             request_params: None,
+            discount: None,
         }
     }
 }
@@ -421,6 +476,7 @@ pub fn model_info_for_provider_model(provider_name: &str, model_name: &str) -> M
         reasoning,
         thinking_preservation_format: None,
         request_params: None,
+        discount: None,
     }
 }
 
@@ -968,6 +1024,7 @@ mod tests {
             reasoning: false,
             thinking_preservation_format: None,
             request_params: None,
+            discount: None,
         };
         assert_eq!(info.context_limit, 1000);
 
@@ -983,6 +1040,7 @@ mod tests {
             reasoning: false,
             thinking_preservation_format: None,
             request_params: None,
+            discount: None,
         };
         assert_eq!(info, info2);
 
@@ -998,6 +1056,7 @@ mod tests {
             reasoning: false,
             thinking_preservation_format: None,
             request_params: None,
+            discount: None,
         };
         assert_ne!(info, info3);
     }

@@ -250,6 +250,7 @@ function copyModels(
     ...(model.recommended ? { recommended: true } : {}),
     inputCost: finiteCost(model.inputCost),
     outputCost: finiteCost(model.outputCost),
+    ...(model.discount ? { discount: model.discount } : {}),
   }))
 }
 
@@ -285,10 +286,12 @@ export function modelPriceLabel(
 
 function labelWithPrice(
   label: string,
-  model: Pick<ProviderModelOption, 'inputCost' | 'outputCost'> | null | undefined,
+  model: Pick<ProviderModelOption, 'inputCost' | 'outputCost' | 'discount'> | null | undefined,
 ): string {
   const price = modelPriceLabel(model)
-  return price ? `${label} · ${price}` : label
+  const discountLabel = model?.discount?.label?.trim()
+  const parts = [label, price, discountLabel].filter((part): part is string => Boolean(part))
+  return parts.join(' · ')
 }
 
 function rowFromDetail(provider: ProvidersConfigResponse['providers'][number]): ProviderRowDraft {

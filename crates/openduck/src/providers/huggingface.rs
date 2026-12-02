@@ -538,6 +538,7 @@ mod tests {
             display_name: "Custom Provider".to_string(),
             description: None,
             api_key_env: "CUSTOM_API_KEY".to_string(),
+            use_bearer_auth: false,
             base_url: HUGGINGFACE_API_HOST.to_string(),
             models: Vec::new(),
             headers: None,
@@ -556,6 +557,7 @@ mod tests {
             emit_clear_thinking: false,
             setup: None,
             proxy: None,
+            model_catalog_url: None,
         }
     }
 }

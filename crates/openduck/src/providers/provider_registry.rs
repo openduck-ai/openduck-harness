@@ -411,6 +411,7 @@ mod tests {
             display_name: "Custom HF".to_string(),
             description: None,
             api_key_env: String::new(),
+            use_bearer_auth: false,
             base_url: "https://router.huggingface.co/v1".to_string(),
             models: vec![ModelInfo::new("test-model", 128_000)],
             headers: None,
@@ -429,6 +430,7 @@ mod tests {
             emit_clear_thinking: false,
             setup: None,
             proxy: None,
+            model_catalog_url: None,
         }
     }
 

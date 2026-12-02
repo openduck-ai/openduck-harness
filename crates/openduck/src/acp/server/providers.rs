@@ -69,6 +69,18 @@ fn inventory_entry_to_dto(entry: ProviderInventoryEntry) -> ProviderInventoryEnt
                 context_limit: m.context_limit,
                 reasoning: m.reasoning,
                 recommended: m.recommended,
+                discount: m.discount.map(|d| {
+                    openduck_sdk_types::custom_requests::ModelDiscountDto {
+                        label: d.label,
+                        rate: d.rate,
+                        discounted_input_cost: d.discounted_input_cost,
+                        discounted_output_cost: d.discounted_output_cost,
+                        starts_at: d.starts_at,
+                        ends_at: d.ends_at,
+                        time_window: d.time_window,
+                        scope: d.scope,
+                    }
+                }),
             })
             .collect(),
         last_updated_at: entry.last_updated_at.map(|t| t.to_rfc3339()),

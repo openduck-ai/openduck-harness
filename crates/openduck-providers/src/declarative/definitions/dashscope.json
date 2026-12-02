@@ -1,0 +1,78 @@
+{
+  "name": "dashscope",
+  "engine": "anthropic",
+  "display_name": "DashScope (Token Plan)",
+  "description": "Alibaba Cloud DashScope Token Plan via Claude Code (Anthropic Messages) compatible API. Set DASHSCOPE_BASE_URL to override the default China (Beijing) endpoint.",
+  "api_key_env": "DASHSCOPE_API_KEY",
+  "use_bearer_auth": true,
+  "base_url": "${DASHSCOPE_BASE_URL}",
+  "env_vars": [
+    {
+      "name": "DASHSCOPE_BASE_URL",
+      "required": false,
+      "secret": false,
+      "default": "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+      "description": "DashScope Token Plan Anthropic-compatible API base URL. Defaults to https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic."
+    }
+  ],
+  "catalog_provider_id": "alibaba-token-plan-cn",
+  "dynamic_models": false,
+  "fast_model": "qwen3.6-flash",
+  "models": [
+    {
+      "name": "auto",
+      "context_limit": 983616,
+      "reasoning": true
+    },
+    {
+      "name": "qwen3.6-flash",
+      "context_limit": 983616,
+      "reasoning": true
+    },
+    {
+      "name": "qwen3.8-flash",
+      "context_limit": 983616,
+      "reasoning": true
+    },
+    {
+      "name": "qwen4-max",
+      "context_limit": 983616,
+      "reasoning": true
+    },
+    {
+      "name": "qwen3.8-max",
+      "context_limit": 983616,
+      "reasoning": true
+    },
+    {
+      "name": "qwen3.7-max",
+      "context_limit": 983616,
+      "reasoning": true
+    },
+    {
+      "name": "qwen3.7-plus",
+      "context_limit": 983616,
+      "reasoning": true
+    },
+    {
+      "name": "glm-5.2",
+      "context_limit": 200000,
+      "reasoning": true
+    }
+  ],
+  "preserves_thinking": true,
+  "supports_streaming": true,
+  "timeout_seconds": 600,
+  "model_doc_link": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+  "setup_steps": [
+    "Sign in to https://bailian.console.aliyun.com and enable Token Plan",
+    "Create an API key (sk-sp-...) in the console",
+    "Copy the key and paste it above as DASHSCOPE_API_KEY"
+  ],
+  "setup": {
+    "category": "model",
+    "setup_method": "single_api_key",
+    "group": "additional",
+    "docs_url": "https://help.aliyun.com/zh/model-studio/token-plan-overview"
+  }
+}

@@ -120,6 +120,7 @@ mod tests {
             display_name: "Custom Anthropic".to_string(),
             description: None,
             api_key_env: String::new(),
+            use_bearer_auth: false,
             base_url: "http://localhost:1".to_string(),
             models,
             headers: None,
@@ -138,6 +139,7 @@ mod tests {
             emit_clear_thinking: false,
             setup: None,
             proxy: None,
+            model_catalog_url: None,
         }
     }
 

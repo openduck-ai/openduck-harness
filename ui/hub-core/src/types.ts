@@ -204,6 +204,17 @@ export interface RoleModelField {
 
 export type ProviderInventoryStatus = 'ready' | 'stale' | 'neverFetched' | 'unsupported'
 
+export interface ModelDiscount {
+  label: string
+  rate?: number | null
+  discountedInputCost?: number | null
+  discountedOutputCost?: number | null
+  startsAt?: string | null
+  endsAt?: string | null
+  timeWindow?: string | null
+  scope?: string | null
+}
+
 export interface ProviderModelOption {
   id: string
   name: string
@@ -212,6 +223,8 @@ export interface ProviderModelOption {
   inputCost?: number | null
   /** USD per million output tokens. */
   outputCost?: number | null
+  /** Limited-time discount or promotional pricing metadata. */
+  discount?: ModelDiscount | null
 }
 
 export interface ProviderDetail {

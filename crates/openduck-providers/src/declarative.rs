@@ -14,9 +14,11 @@ pub(crate) mod declarative_providers {
 
     expose_declarative_providers!(
         alibaba,
+        aliyun,
         atomic_chat,
         celeris,
         cerebras,
+        dashscope,
         deepseek,
         empiriolabs,
         fireworks,
@@ -120,6 +122,8 @@ pub struct DeclarativeProviderConfig {
     pub description: Option<String>,
     #[serde(default)]
     pub api_key_env: String,
+    #[serde(default)]
+    pub use_bearer_auth: bool,
     pub base_url: String,
     pub models: Vec<ModelInfo>,
     pub headers: Option<HashMap<String, String>>,
@@ -158,6 +162,10 @@ pub struct DeclarativeProviderConfig {
     pub setup: Option<openduck_provider_types::canonical::catalog::ProviderSetupMetadata>,
     #[serde(default, deserialize_with = "deserialize_non_empty_string")]
     pub proxy: Option<String>,
+    /// Optional URL or local file path to an updatable JSON model catalog
+    /// containing model metadata, pricing, and limited-time discounts.
+    #[serde(default, deserialize_with = "deserialize_non_empty_string")]
+    pub model_catalog_url: Option<String>,
 }
 
 fn default_requires_auth() -> bool {
@@ -253,6 +261,15 @@ fn resolve_config(config: &mut DeclarativeProviderConfig) -> Result<()> {
             config.proxy = Some(expand_env_vars(proxy, env_vars)?);
         }
 
+        if let Some(catalog_url) = &config.model_catalog_url {
+            let expanded = expand_env_vars(catalog_url, env_vars)?;
+            config.model_catalog_url = if expanded.trim().is_empty() {
+                None
+            } else {
+                Some(expanded)
+            };
+        }
+
         for var in env_vars {
             if var.name.ends_with("_STREAMING") {
                 let value = std::env::var(&var.name)
@@ -282,6 +299,25 @@ fn resolve_config(config: &mut DeclarativeProviderConfig) -> Result<()> {
             });
         if proxy_val.is_some() {
             config.proxy = proxy_val;
+        }
+    }
+
+    if config.model_catalog_url.is_none() {
+        let upper = config.name.to_ascii_uppercase().replace('-', "_");
+        let catalog_val = std::env::var(format!("OPENDUCK_PROVIDER_{upper}_MODEL_CATALOG_URL"))
+            .or_else(|_| std::env::var(format!("GOOSE_PROVIDER_{upper}_MODEL_CATALOG_URL")))
+            .or_else(|_| std::env::var(format!("{upper}_MODEL_CATALOG_URL")))
+            .ok()
+            .and_then(|v| {
+                let trimmed = v.trim().to_string();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                }
+            });
+        if catalog_val.is_some() {
+            config.model_catalog_url = catalog_val;
         }
     }
 
@@ -455,6 +491,71 @@ mod tests {
         let provider = from_json(crate::opencode::JSON, None, FakeKeyResolver)
             .expect("OpenCode Zen provider should construct with a key resolver");
         assert_eq!(provider.get_name(), "opencode");
+    }
+
+    #[test]
+    fn aliyun_bundled_definition_and_construction() {
+        let _guard = env_lock::lock_env([("ALIYUN_BASE_URL", None::<&str>)]);
+        let config =
+            deserialize_provider_config(crate::aliyun::JSON).expect("aliyun.json should parse");
+
+        assert_eq!(config.id(), "aliyun");
+        assert_eq!(config.display_name(), "Aliyun (Qwen)");
+        assert_eq!(config.api_key_env, "DASHSCOPE_API_KEY");
+        assert_eq!(config.base_url, "${ALIYUN_BASE_URL}");
+        assert_eq!(config.catalog_provider_id.as_deref(), Some("alibaba-cn"));
+        assert_eq!(config.dynamic_models, Some(true));
+        assert!(config.preserves_thinking);
+        assert!(config.models.iter().any(|m| m.name == "qwen3.7-plus"));
+        assert!(config.models.iter().any(|m| m.name == "qwen-plus"));
+
+        let resolved = config_from_json(crate::aliyun::JSON).expect("aliyun.json should resolve");
+        assert_eq!(
+            resolved.base_url,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        );
+
+        let provider = from_json(crate::aliyun::JSON, None, FakeKeyResolver)
+            .expect("Aliyun provider should construct with a key resolver");
+        assert_eq!(provider.get_name(), "aliyun");
+    }
+
+    #[test]
+    fn dashscope_bundled_definition_and_construction() {
+        let _guard = env_lock::lock_env([("DASHSCOPE_BASE_URL", None::<&str>)]);
+        let config = deserialize_provider_config(crate::dashscope::JSON)
+            .expect("dashscope.json should parse");
+
+        assert_eq!(config.id(), "dashscope");
+        assert_eq!(config.engine, ProviderEngine::Anthropic);
+        assert_eq!(config.display_name(), "DashScope (Token Plan)");
+        assert_eq!(config.api_key_env, "DASHSCOPE_API_KEY");
+        assert!(config.use_bearer_auth);
+        assert_eq!(config.base_url, "${DASHSCOPE_BASE_URL}");
+        assert_eq!(
+            config.catalog_provider_id.as_deref(),
+            Some("alibaba-token-plan-cn")
+        );
+        assert_eq!(config.dynamic_models, Some(false));
+        assert!(config.preserves_thinking);
+        assert_eq!(config.fast_model.as_deref(), Some("qwen3.6-flash"));
+        for expected in ["auto", "qwen3.6-flash", "qwen3.8-flash", "qwen4-max"] {
+            assert!(
+                config.models.iter().any(|m| m.name == expected),
+                "missing expected model {expected}"
+            );
+        }
+
+        let resolved =
+            config_from_json(crate::dashscope::JSON).expect("dashscope.json should resolve");
+        assert_eq!(
+            resolved.base_url,
+            "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic"
+        );
+
+        let provider = from_json(crate::dashscope::JSON, None, FakeKeyResolver)
+            .expect("DashScope provider should construct with a key resolver");
+        assert_eq!(provider.get_name(), "dashscope");
     }
 
     #[test]

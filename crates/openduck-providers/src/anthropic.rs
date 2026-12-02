@@ -168,6 +168,24 @@ impl AnthropicProvider {
         Ok(self)
     }
 
+    fn is_dashscope_token_plan(&self) -> bool {
+        self.name == "dashscope"
+            || (self.api_client.host().contains("token-plan.")
+                && self.api_client.host().contains(".aliyuncs.com"))
+    }
+
+    fn sanitize_payload_for_compat(&self, payload: &mut Value, wire_model: &str) {
+        if self.is_dashscope_token_plan() && wire_model.eq_ignore_ascii_case("auto") {
+            if let Some(thinking) = payload.get_mut("thinking").and_then(Value::as_object_mut) {
+                if thinking.remove("budget_tokens").is_some()
+                    && thinking.get("type").and_then(Value::as_str) == Some("enabled")
+                {
+                    thinking.insert("type".to_string(), Value::String("adaptive".to_string()));
+                }
+            }
+        }
+    }
+
     pub async fn stream_for_model(
         &self,
         model_config: &ModelConfig,
@@ -185,6 +203,7 @@ impl AnthropicProvider {
             tools,
             self.format_options.clone(),
         )?;
+        self.sanitize_payload_for_compat(&mut payload, wire_model);
         payload["stream"] = Value::Bool(true);
         let mut log = start_log(model_config, &payload)?;
         let response = self
@@ -428,6 +447,7 @@ pub fn from_declarative_config(
     };
 
     let auth = match api_key {
+        Some(key) if !key.is_empty() && config.use_bearer_auth => AuthMethod::BearerToken(key),
         Some(key) if !key.is_empty() => AuthMethod::ApiKey {
             header_name: "x-api-key".to_string(),
             key,
@@ -748,5 +768,172 @@ mod tests {
             "expected Authentication error, got: {:?}",
             err
         );
+    }
+
+    fn simple_anthropic_stream() -> String {
+        let start = r#"data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"qwen3.8-flash","stop_reason":null,"usage":{"input_tokens":1,"output_tokens":0}}}"#;
+        let block_start = r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#;
+        let delta = r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"OK"}}"#;
+        let block_stop = r#"data: {"type":"content_block_stop","index":0}"#;
+        let message_delta = r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}"#;
+        let stop = r#"data: {"type":"message_stop"}"#;
+        format!(
+            "{start}\n\n{block_start}\n\n{delta}\n\n{block_stop}\n\n{message_delta}\n\n{stop}\n\n"
+        )
+    }
+
+    fn declarative_anthropic_config(
+        base_url: String,
+        use_bearer_auth: bool,
+    ) -> DeclarativeProviderConfig {
+        DeclarativeProviderConfig {
+            name: "dashscope".to_string(),
+            engine: crate::declarative::ProviderEngine::Anthropic,
+            display_name: "DashScope (Token Plan)".to_string(),
+            description: None,
+            api_key_env: "DASHSCOPE_API_KEY".to_string(),
+            use_bearer_auth,
+            base_url,
+            models: vec![
+                crate::base::ModelInfo::new("auto", 983_616),
+                crate::base::ModelInfo::new("qwen4-max", 983_616),
+            ],
+            headers: None,
+            timeout_seconds: None,
+            supports_streaming: Some(true),
+            requires_auth: true,
+            catalog_provider_id: Some("alibaba-token-plan-cn".to_string()),
+            base_path: None,
+            env_vars: None,
+            dynamic_models: Some(false),
+            skip_canonical_filtering: false,
+            model_doc_link: None,
+            setup_steps: vec![],
+            fast_model: Some("qwen3.6-flash".to_string()),
+            preserves_thinking: true,
+            emit_clear_thinking: false,
+            setup: None,
+            proxy: None,
+            model_catalog_url: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn dashscope_uses_bearer_auth_and_adapts_auto_thinking() {
+        use futures::StreamExt;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(simple_anthropic_stream()),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let provider = from_declarative_config(
+            declarative_anthropic_config(server.uri(), true),
+            None,
+            StubKeyResolver,
+        )
+        .unwrap()
+        .build();
+
+        let messages = vec![Message::user().with_text("Say OK")];
+
+        let auto_model = ModelConfig::new("auto").with_max_tokens(Some(64_000));
+        let mut auto_stream = provider
+            .stream(&auto_model, "system", &messages, &[])
+            .await
+            .unwrap();
+        while let Some(item) = auto_stream.next().await {
+            item.unwrap();
+        }
+
+        let max_model = ModelConfig::new("qwen4-max").with_max_tokens(Some(64_000));
+        let mut max_stream = provider
+            .stream(&max_model, "system", &messages, &[])
+            .await
+            .unwrap();
+        while let Some(item) = max_stream.next().await {
+            item.unwrap();
+        }
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+
+        for req in &requests {
+            assert_eq!(
+                req.headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer test-key")
+            );
+            assert!(
+                !req.headers.contains_key("x-api-key"),
+                "bearer auth should not send x-api-key header"
+            );
+        }
+
+        let auto_body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(auto_body["model"], "auto");
+        assert_eq!(auto_body["thinking"]["type"], "adaptive");
+        assert!(auto_body["thinking"].get("budget_tokens").is_none());
+
+        let max_body: Value = serde_json::from_slice(&requests[1].body).unwrap();
+        assert_eq!(max_body["model"], "qwen4-max");
+        assert_eq!(max_body["thinking"]["type"], "enabled");
+        assert!(max_body["thinking"]["budget_tokens"].as_i64().is_some());
+    }
+
+    #[tokio::test]
+    async fn anthropic_declarative_defaults_to_x_api_key() {
+        use futures::StreamExt;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(simple_anthropic_stream()),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut config = declarative_anthropic_config(server.uri(), false);
+        config.name = "custom_anthropic".to_string();
+        let provider = from_declarative_config(config, None, StubKeyResolver)
+            .unwrap()
+            .build();
+
+        let messages = vec![Message::user().with_text("Say OK")];
+        let model = ModelConfig::new("qwen4-max").with_max_tokens(Some(64_000));
+        let mut stream = provider
+            .stream(&model, "system", &messages, &[])
+            .await
+            .unwrap();
+        while let Some(item) = stream.next().await {
+            item.unwrap();
+        }
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0]
+                .headers
+                .get("x-api-key")
+                .and_then(|v| v.to_str().ok()),
+            Some("test-key")
+        );
+        assert!(!requests[0].headers.contains_key("authorization"));
     }
 }

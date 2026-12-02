@@ -476,6 +476,7 @@ impl DatabricksProvider {
             reasoning,
             thinking_preservation_format: None,
             request_params: None,
+            discount: None,
         }
     }
 

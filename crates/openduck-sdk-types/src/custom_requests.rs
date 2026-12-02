@@ -1759,6 +1759,35 @@ pub enum RefreshProviderInventorySkipReasonDto {
     AlreadyRefreshing,
 }
 
+/// Limited-time discount or promotional pricing metadata for a model.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDiscountDto {
+    /// Human-readable label (e.g. "限时5折", "Free Preview").
+    pub label: String,
+    /// Discount multiplier (e.g. 0.5 for 50% off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f64>,
+    /// Optional discounted input cost per million tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discounted_input_cost: Option<f64>,
+    /// Optional discounted output cost per million tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discounted_output_cost: Option<f64>,
+    /// Optional ISO-8601 start timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<String>,
+    /// Optional ISO-8601 expiration timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<String>,
+    /// Optional recurring daily time window (e.g. "22:00-08:00 CST").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_window: Option<String>,
+    /// Optional plan or billing scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
 /// A single model in provider inventory.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1779,6 +1808,9 @@ pub struct ProviderInventoryModelDto {
     /// Whether this model should appear in the compact recommended picker.
     #[serde(default)]
     pub recommended: bool,
+    /// Limited-time discount or promotional pricing metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discount: Option<ModelDiscountDto>,
 }
 
 /// Provider inventory entry.

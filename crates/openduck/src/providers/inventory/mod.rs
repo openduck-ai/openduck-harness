@@ -6,7 +6,7 @@ pub use resolver::{
     InventoryRegistration, InventoryResolvers,
 };
 
-use super::base::{ConfigKey, ModelInfo, Provider, ProviderType};
+use super::base::{ConfigKey, ModelDiscount, ModelInfo, Provider, ProviderType};
 use super::canonical::{map_provider_name, map_to_canonical_model, CanonicalModelRegistry};
 use super::catalog::ProviderSetupCategory;
 use crate::config::declarative_providers::{DeclarativeProviderConfig, ProviderEngine};
@@ -84,6 +84,9 @@ pub struct InventoryModel {
     /// USD per million output tokens, from the bundled canonical catalog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_cost: Option<f64>,
+    /// Limited-time discount or promotional pricing metadata, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discount: Option<ModelDiscount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -507,6 +510,25 @@ impl ProviderInventoryService {
         model_ids: &[String],
     ) -> Result<()> {
         let models = enrich_model_ids_with_canonical(&identity.provider_family, model_ids);
+        self.store_inventory_models_for_identity(identity, &models)
+            .await
+    }
+
+    pub(crate) async fn store_refreshed_model_infos_for_identity(
+        &self,
+        identity: &InventoryIdentity,
+        model_infos: &[ModelInfo],
+    ) -> Result<()> {
+        let models = enrich_model_infos_with_canonical(&identity.provider_family, model_infos);
+        self.store_inventory_models_for_identity(identity, &models)
+            .await
+    }
+
+    async fn store_inventory_models_for_identity(
+        &self,
+        identity: &InventoryIdentity,
+        models: &[InventoryModel],
+    ) -> Result<()> {
         let now = Utc::now();
         let pool = self.storage.pool().await?;
         let mut tx = pool.begin().await?;
@@ -545,6 +567,11 @@ impl ProviderInventoryService {
             .await?;
 
         for (ordinal, model) in models.iter().enumerate() {
+            let discount_json = model
+                .discount
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
             sqlx::query(
                 r#"
                 INSERT INTO provider_inventory_models (
@@ -555,8 +582,9 @@ impl ProviderInventoryService {
                     family,
                     context_limit,
                     reasoning,
-                    recommended
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    recommended,
+                    discount_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 "#,
             )
             .bind(&identity.inventory_key)
@@ -567,6 +595,7 @@ impl ProviderInventoryService {
             .bind(model.context_limit.map(i64::try_from).transpose()?)
             .bind(model.reasoning)
             .bind(model.recommended)
+            .bind(discount_json)
             .execute(&mut *tx)
             .await?;
         }
@@ -723,35 +752,35 @@ impl ProviderInventoryService {
                 .catch_unwind()
                 .await;
 
-        let fetch_result: Result<Vec<String>> = match provider_result {
-            Ok(Ok(provider)) => {
-                match ensure_refresh_identity_current(&provider_id, &identity).await {
-                    Ok(()) => {
-                        match AssertUnwindSafe(
-                            provider
-                                .fetch_recommended_models(crate::model_config::global_toolshim()),
-                        )
-                        .catch_unwind()
-                        .await
-                        {
-                            Ok(Ok(models)) => Ok(models),
-                            Ok(Err(error)) => Err(anyhow::anyhow!(error.to_string())),
-                            Err(_) => {
-                                Err(anyhow::anyhow!("provider inventory refresh task panicked"))
+        let fetch_result: Result<Vec<ModelInfo>> =
+            match provider_result {
+                Ok(Ok(provider)) => {
+                    match ensure_refresh_identity_current(&provider_id, &identity).await {
+                        Ok(()) => {
+                            match AssertUnwindSafe(provider.fetch_recommended_model_info(
+                                crate::model_config::global_toolshim(),
+                            ))
+                            .catch_unwind()
+                            .await
+                            {
+                                Ok(Ok(models)) => Ok(models),
+                                Ok(Err(error)) => Err(anyhow::anyhow!(error.to_string())),
+                                Err(_) => {
+                                    Err(anyhow::anyhow!("provider inventory refresh task panicked"))
+                                }
                             }
                         }
+                        Err(error) => Err(error),
                     }
-                    Err(error) => Err(error),
                 }
-            }
-            Ok(Err(error)) => Err(error),
-            Err(_) => Err(anyhow::anyhow!("provider inventory refresh task panicked")),
-        };
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err(anyhow::anyhow!("provider inventory refresh task panicked")),
+            };
 
         match fetch_result {
             Ok(models) => {
                 if let Err(error) = self
-                    .store_refreshed_models_for_identity(&identity, &models)
+                    .store_refreshed_model_infos_for_identity(&identity, &models)
                     .await
                 {
                     warn!(
@@ -818,12 +847,12 @@ impl ProviderInventoryService {
                     .find(|job| job.provider_id == provider_id);
                 if let Some(refresh_job) = refresh_job {
                     let mut refresh_guard = self.refresh_guard(&refresh_job.identity);
-                    let fetch_result: Result<Vec<String>> =
+                    let fetch_result: Result<Vec<ModelInfo>> =
                         match ensure_refresh_identity_current(&provider_id, &refresh_job.identity)
                             .await
                         {
                             Ok(()) => {
-                                match AssertUnwindSafe(provider.fetch_recommended_models(
+                                match AssertUnwindSafe(provider.fetch_recommended_model_info(
                                     crate::model_config::global_toolshim(),
                                 ))
                                 .catch_unwind()
@@ -841,7 +870,10 @@ impl ProviderInventoryService {
                     match fetch_result {
                         Ok(models) => {
                             if let Err(error) = self
-                                .store_refreshed_models_for_identity(&refresh_job.identity, &models)
+                                .store_refreshed_model_infos_for_identity(
+                                    &refresh_job.identity,
+                                    &models,
+                                )
                                 .await
                             {
                                 warn!(
@@ -1015,7 +1047,7 @@ impl ProviderInventoryService {
 
         let rows = sqlx::query(
             r#"
-            SELECT model_id, name, family, context_limit, reasoning, recommended
+            SELECT model_id, name, family, context_limit, reasoning, recommended, discount_json
             FROM provider_inventory_models
             WHERE inventory_key = ?
             ORDER BY ordinal
@@ -1025,9 +1057,14 @@ impl ProviderInventoryService {
         .fetch_all(pool)
         .await?;
 
+        let now = Utc::now();
         let models = rows
             .into_iter()
             .map(|row| {
+                let discount = row
+                    .try_get::<Option<String>, _>("discount_json")?
+                    .and_then(|raw| serde_json::from_str::<ModelDiscount>(&raw).ok())
+                    .filter(|d| d.is_active_at(now));
                 Ok(InventoryModel {
                     id: row.try_get("model_id")?,
                     name: row.try_get("name")?,
@@ -1042,6 +1079,7 @@ impl ProviderInventoryService {
                         .unwrap_or(false),
                     input_cost: None,
                     output_cost: None,
+                    discount,
                 })
             })
             .collect::<Result<Vec<_>, anyhow::Error>>()?;
@@ -1306,6 +1344,7 @@ fn enrich_model_ids_with_canonical(
                 recommended: false,
                 input_cost: None,
                 output_cost: None,
+                discount: None,
             })
             .collect();
     }
@@ -1357,14 +1396,55 @@ fn enrich_model_ids_with_canonical(
     models
 }
 
+fn enrich_model_infos_with_canonical(
+    provider_family: &str,
+    model_infos: &[ModelInfo],
+) -> Vec<InventoryModel> {
+    if provider_family == "litellm" {
+        let ids: Vec<String> = model_infos.iter().map(|m| m.name.clone()).collect();
+        return enrich_model_ids_with_canonical(provider_family, &ids);
+    }
+
+    let now = Utc::now();
+    let mut models: Vec<InventoryModel> = Vec::new();
+    let mut seen_names: HashSet<String> = HashSet::new();
+
+    for info in model_infos {
+        let mut model = enriched_model(provider_family, &info.name, Some(info.context_limit));
+        if model.reasoning.is_none() && info.reasoning {
+            model.reasoning = Some(true);
+        }
+        model.discount = info.discount.clone().filter(|d| d.is_active_at(now));
+        if !seen_names.insert(model.name.clone()) {
+            continue;
+        }
+        models.push(model);
+    }
+
+    let mut seen_recommended_families: HashSet<String> = HashSet::new();
+    for model in &mut models {
+        if let Some(family) = &model.family {
+            if RECOMMENDED_FAMILIES.contains(&family.as_str())
+                && seen_recommended_families.insert(family.clone())
+            {
+                model.recommended = true;
+            }
+        }
+    }
+
+    models
+}
+
 fn configured_models_to_inventory(
     provider_family: &str,
     models: &[ModelInfo],
 ) -> Vec<InventoryModel> {
+    let now = Utc::now();
     let mut result: Vec<InventoryModel> = Vec::new();
     let mut seen_names: HashSet<String> = HashSet::new();
     for model in models {
-        let enriched = enriched_model(provider_family, &model.name, Some(model.context_limit));
+        let mut enriched = enriched_model(provider_family, &model.name, Some(model.context_limit));
+        enriched.discount = model.discount.clone().filter(|d| d.is_active_at(now));
         if seen_names.insert(enriched.name.clone()) {
             result.push(enriched);
         }
@@ -1462,6 +1542,7 @@ fn enriched_model(
         recommended: false,
         input_cost: None,
         output_cost: None,
+        discount: None,
     }
 }
 
@@ -1494,12 +1575,25 @@ pub async fn create_tables(tx: &mut Transaction<'_, Sqlite>) -> Result<()> {
             context_limit INTEGER,
             reasoning BOOLEAN,
             recommended BOOLEAN,
+            discount_json TEXT,
             PRIMARY KEY (inventory_key, ordinal)
         )
         "#,
     )
     .execute(&mut **tx)
     .await?;
+
+    let existing_cols: Vec<String> = sqlx::query("PRAGMA table_info(provider_inventory_models)")
+        .fetch_all(&mut **tx)
+        .await?
+        .into_iter()
+        .filter_map(|row| row.try_get::<String, _>("name").ok())
+        .collect();
+    if !existing_cols.iter().any(|c| c == "discount_json") {
+        sqlx::query("ALTER TABLE provider_inventory_models ADD COLUMN discount_json TEXT")
+            .execute(&mut **tx)
+            .await?;
+    }
 
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_provider_inventory_provider_id ON provider_inventory_entries(provider_id)",
@@ -1679,6 +1773,7 @@ mod tests {
                 recommended: false,
                 input_cost: None,
                 output_cost: None,
+                discount: None,
             }],
             last_updated_at: Some(Utc::now()),
             last_refresh_attempt_at: Some(Utc::now()),
@@ -1726,6 +1821,7 @@ mod tests {
                 recommended: false,
                 input_cost: None,
                 output_cost: None,
+                discount: None,
             }],
             last_updated_at: Some(Utc::now()),
             last_refresh_attempt_at: Some(Utc::now()),
@@ -1766,5 +1862,40 @@ mod tests {
         assert!(!clean.contains("sk-anothersecret"));
         assert!(clean.contains("[REDACTED]"));
         assert!(clean.contains("https://example.test/v1/models"));
+    }
+
+    #[test]
+    fn enrich_model_infos_preserves_active_discount_and_filters_expired() {
+        let active = ModelDiscount {
+            label: "限时5折".to_string(),
+            rate: Some(0.5),
+            discounted_input_cost: None,
+            discounted_output_cost: None,
+            starts_at: None,
+            ends_at: Some("2099-12-31T23:59:59Z".to_string()),
+            time_window: None,
+            scope: Some("Token Plan".to_string()),
+        };
+        let expired = ModelDiscount {
+            label: "已过期".to_string(),
+            rate: Some(0.5),
+            discounted_input_cost: None,
+            discounted_output_cost: None,
+            starts_at: None,
+            ends_at: Some("2020-01-01T00:00:00Z".to_string()),
+            time_window: None,
+            scope: None,
+        };
+
+        let mut active_info = ModelInfo::new("qwen3.7-plus", 1_000_000);
+        active_info.discount = Some(active.clone());
+
+        let mut expired_info = ModelInfo::new("qwen-turbo", 1_000_000);
+        expired_info.discount = Some(expired);
+
+        let enriched = enrich_model_infos_with_canonical("aliyun", &[active_info, expired_info]);
+        assert_eq!(enriched.len(), 2);
+        assert_eq!(enriched[0].discount.as_ref(), Some(&active));
+        assert_eq!(enriched[1].discount, None);
     }
 }

@@ -1,0 +1,154 @@
+{
+  "name": "aliyun",
+  "engine": "openai",
+  "display_name": "Aliyun (Qwen)",
+  "description": "Alibaba Cloud Bailian (Model Studio) Qwen models via DashScope's OpenAI-compatible API. Set ALIYUN_BASE_URL to override the default China (Beijing) endpoint.",
+  "api_key_env": "DASHSCOPE_API_KEY",
+  "base_url": "${ALIYUN_BASE_URL}",
+  "model_catalog_url": "${ALIYUN_MODEL_CATALOG_URL}",
+  "env_vars": [
+    {
+      "name": "ALIYUN_BASE_URL",
+      "required": false,
+      "secret": false,
+      "default": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "description": "Aliyun Bailian (DashScope) OpenAI-compatible API base URL. Defaults to China (Beijing) https://dashscope.aliyuncs.com/compatible-mode/v1."
+    },
+    {
+      "name": "ALIYUN_MODEL_CATALOG_URL",
+      "required": false,
+      "secret": false,
+      "default": "",
+      "description": "Optional HTTP(S) URL or local JSON file path for updating Aliyun Bailian model metadata and limited-time discount information."
+    }
+  ],
+  "catalog_provider_id": "alibaba-cn",
+  "dynamic_models": true,
+  "fast_model": "qwen-flash",
+  "models": [
+    {
+      "name": "qwen3.8-max",
+      "context_limit": 1000000,
+      "reasoning": true
+    },
+    {
+      "name": "qwen3.8-max-preview",
+      "context_limit": 1000000,
+      "reasoning": true
+    },
+    {
+      "name": "qwen3.7-max",
+      "context_limit": 1000000,
+      "reasoning": true
+    },
+    {
+      "name": "qwen3.7-plus",
+      "context_limit": 1000000,
+      "reasoning": true
+    },
+    {
+      "name": "qwen3.7-flash",
+      "context_limit": 1000000,
+      "reasoning": true
+    },
+    {
+      "name": "qwen3.6-plus",
+      "context_limit": 1000000,
+      "reasoning": true
+    },
+    {
+      "name": "qwen3.6-flash",
+      "context_limit": 1000000,
+      "reasoning": true
+    },
+    {
+      "name": "qwen3-max",
+      "context_limit": 262144
+    },
+    {
+      "name": "qwen-plus",
+      "context_limit": 1000000,
+      "reasoning": true
+    },
+    {
+      "name": "qwen-turbo",
+      "context_limit": 1000000,
+      "reasoning": true
+    },
+    {
+      "name": "qwen-flash",
+      "context_limit": 1000000,
+      "reasoning": true
+    },
+    {
+      "name": "qwen3-coder-next",
+      "context_limit": 262144
+    },
+    {
+      "name": "qwen3-coder-plus",
+      "context_limit": 1048576
+    },
+    {
+      "name": "qwen3-coder-flash",
+      "context_limit": 1000000
+    },
+    {
+      "name": "deepseek-v4-pro",
+      "context_limit": 128000,
+      "reasoning": true
+    },
+    {
+      "name": "deepseek-v4-flash",
+      "context_limit": 128000,
+      "reasoning": true
+    },
+    {
+      "name": "deepseek-v3.2",
+      "context_limit": 128000,
+      "reasoning": true
+    },
+    {
+      "name": "glm-5.2",
+      "context_limit": 200000,
+      "reasoning": true
+    },
+    {
+      "name": "glm-5.1",
+      "context_limit": 200000,
+      "reasoning": true
+    },
+    {
+      "name": "glm-5",
+      "context_limit": 200000,
+      "reasoning": true
+    },
+    {
+      "name": "kimi-k2.7-code",
+      "context_limit": 262144,
+      "reasoning": true
+    },
+    {
+      "name": "kimi-k2.6",
+      "context_limit": 262144,
+      "reasoning": true
+    },
+    {
+      "name": "kimi-k2.5",
+      "context_limit": 262144,
+      "reasoning": true
+    },
+    {
+      "name": "MiniMax-M2.5",
+      "context_limit": 200000,
+      "reasoning": true
+    }
+  ],
+  "preserves_thinking": true,
+  "supports_streaming": true,
+  "model_doc_link": "https://docs.bailian.console.aliyun.com/zh/model-studio/qwen-api-reference",
+  "setup_steps": [
+    "Sign in to https://bailian.console.aliyun.com",
+    "Open API Keys in the left sidebar and create a new key",
+    "Copy the key and paste it above as DASHSCOPE_API_KEY"
+  ]
+}

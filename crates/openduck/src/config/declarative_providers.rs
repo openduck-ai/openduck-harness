@@ -200,6 +200,7 @@ pub fn create_custom_provider(
         display_name: params.display_name.clone(),
         description: Some(format!("Custom {} provider", params.display_name)),
         api_key_env,
+        use_bearer_auth: false,
         base_url: params.api_url,
         models: model_infos,
         headers: params.headers,
@@ -218,6 +219,7 @@ pub fn create_custom_provider(
         emit_clear_thinking: false,
         setup: None,
         proxy: None,
+        model_catalog_url: None,
     };
 
     let custom_providers_dir = custom_providers_dir();
@@ -286,6 +288,7 @@ pub fn update_custom_provider(params: UpdateCustomProviderParams) -> Result<()> 
             display_name: params.display_name,
             description: existing_config.description,
             api_key_env,
+            use_bearer_auth: existing_config.use_bearer_auth,
             base_url: params.api_url,
             models: model_infos,
             headers: match params.headers {
@@ -308,6 +311,7 @@ pub fn update_custom_provider(params: UpdateCustomProviderParams) -> Result<()> 
             emit_clear_thinking: existing_config.emit_clear_thinking,
             setup: existing_config.setup,
             proxy: existing_config.proxy,
+            model_catalog_url: existing_config.model_catalog_url,
         };
 
         let file_path = custom_provider_file_path(&updated_config.name)?;
@@ -403,6 +407,15 @@ fn resolve_config(config: &mut DeclarativeProviderConfig) -> Result<()> {
             config.proxy = Some(expand_env_vars(proxy, env_vars)?);
         }
 
+        if let Some(ref catalog_url) = config.model_catalog_url {
+            let expanded = expand_env_vars(catalog_url, env_vars)?;
+            config.model_catalog_url = if expanded.trim().is_empty() {
+                None
+            } else {
+                Some(expanded)
+            };
+        }
+
         // Check for streaming override via env_vars.
         // Config/env may store the value as a string ("true") or a native bool,
         // so try String first, then fall back to bool.
@@ -422,6 +435,23 @@ fn resolve_config(config: &mut DeclarativeProviderConfig) -> Result<()> {
     }
 
     apply_proxy_precedence(config, global_config)?;
+
+    if config.model_catalog_url.is_none() {
+        let upper = config.name.to_ascii_uppercase().replace('-', "_");
+        for key in [
+            format!("OPENDUCK_PROVIDER_{upper}_MODEL_CATALOG_URL"),
+            format!("GOOSE_PROVIDER_{upper}_MODEL_CATALOG_URL"),
+            format!("{upper}_MODEL_CATALOG_URL"),
+        ] {
+            if let Ok(val) = global_config.get_param::<String>(&key) {
+                let trimmed = val.trim().to_string();
+                if !trimmed.is_empty() {
+                    config.model_catalog_url = Some(trimmed);
+                    break;
+                }
+            }
+        }
+    }
 
     Ok(())
 }
@@ -574,6 +604,7 @@ mod tests {
             display_name: "Custom HF".to_string(),
             description: None,
             api_key_env: String::new(),
+            use_bearer_auth: false,
             base_url: "https://router.huggingface.co/v1".to_string(),
             models: vec![ModelInfo {
                 name: "test/model".to_string(),
@@ -586,6 +617,7 @@ mod tests {
                 reasoning: false,
                 thinking_preservation_format: None,
                 request_params: None,
+                discount: None,
             }],
             headers: None,
             timeout_seconds: None,
@@ -603,6 +635,7 @@ mod tests {
             emit_clear_thinking: false,
             setup: None,
             proxy: None,
+            model_catalog_url: None,
         }
     }
 

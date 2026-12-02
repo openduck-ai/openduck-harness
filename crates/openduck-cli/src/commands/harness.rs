@@ -394,7 +394,9 @@ async fn handle_run(args: RunArgs) -> Result<()> {
                 "Running task '{}' with cassette recording (EchoPolicy)...",
                 task_spec.id
             );
-            let res = harness.run_task(&task_spec).await?;
+            let run_res = harness.run_task(&task_spec).await;
+            let _ = harness.sandbox_mut().cleanup().await;
+            let res = run_res?;
 
             let cas = cassette.lock().await;
             cas.save_to_file(&record_path).await?;
@@ -410,7 +412,9 @@ async fn handle_run(args: RunArgs) -> Result<()> {
                 .with_continuation(continuation)
                 .with_extra_turns(args.extra_turns);
             println!("Running task '{}' with EchoPolicy...", task_spec.id);
-            let res = harness.run_task(&task_spec).await?;
+            let run_res = harness.run_task(&task_spec).await;
+            let _ = harness.sandbox_mut().cleanup().await;
+            let res = run_res?;
             println!("Task finished with status: {:?}", res.status);
             print_receipt(&res);
             if let Some(ans) = res.final_answer {
@@ -442,7 +446,9 @@ async fn handle_run(args: RunArgs) -> Result<()> {
                 .with_extra_turns(args.extra_turns)
                 .with_tool_extension(tui_ext);
 
-            let res = harness.run_task(&task_spec).await?;
+            let run_res = harness.run_task(&task_spec).await;
+            let _ = harness.sandbox_mut().cleanup().await;
+            let res = run_res?;
 
             let cas = cassette.lock().await;
             cas.save_to_file(&record_path).await?;
@@ -463,7 +469,9 @@ async fn handle_run(args: RunArgs) -> Result<()> {
                 .with_continuation(continuation)
                 .with_extra_turns(args.extra_turns)
                 .with_tool_extension(tui_ext);
-            let res = harness.run_task(&task_spec).await?;
+            let run_res = harness.run_task(&task_spec).await;
+            let _ = harness.sandbox_mut().cleanup().await;
+            let res = run_res?;
             println!("Task finished with status: {:?}", res.status);
             print_receipt(&res);
             if let Some(ans) = res.final_answer {
@@ -509,7 +517,9 @@ async fn handle_replay(args: ReplayArgs) -> Result<()> {
         "Starting offline replay execution for task '{}'...",
         task_spec.id
     );
-    let res = harness.run_task(&task_spec).await?;
+    let run_res = harness.run_task(&task_spec).await;
+    let _ = harness.sandbox_mut().cleanup().await;
+    let res = run_res?;
     println!("Replay finished successfully with status: {:?}", res.status);
     print_receipt(&res);
     if let Some(ans) = res.final_answer {

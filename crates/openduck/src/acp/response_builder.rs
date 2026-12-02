@@ -543,6 +543,7 @@ mod tests {
                     recommended: false,
                     input_cost: None,
                     output_cost: None,
+                    discount: None,
                 })
                 .collect(),
             last_updated_at: None,

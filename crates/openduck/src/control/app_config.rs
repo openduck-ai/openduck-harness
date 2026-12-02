@@ -155,6 +155,9 @@ pub struct ProviderModelDto {
     /// USD per million output tokens, when the canonical catalog has a price.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_cost: Option<f64>,
+    /// Limited-time discount or promotional pricing metadata, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discount: Option<crate::providers::base::ModelDiscount>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -999,6 +1002,7 @@ pub async fn get_providers_config(
                             name: m.name.clone(),
                             input_cost: m.input_cost,
                             output_cost: m.output_cost,
+                            discount: m.discount.clone(),
                         })
                         .collect::<Vec<_>>(),
                 ),

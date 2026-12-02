@@ -563,6 +563,7 @@ mod tests {
             display_name: "Test Ollama".to_string(),
             description: None,
             api_key_env: String::new(),
+            use_bearer_auth: false,
             base_url: base_url.to_string(),
             models,
             headers: None,
@@ -581,6 +582,7 @@ mod tests {
             emit_clear_thinking: false,
             setup: None,
             proxy: None,
+            model_catalog_url: None,
         }
     }
 
