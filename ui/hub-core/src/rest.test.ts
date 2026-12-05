@@ -1039,3 +1039,32 @@ test('REST client calls git log, diff, and show with subdirectory repo path', as
     globalThis.fetch = originalFetch
   }
 })
+
+test('listProjectHistory forwards caller AbortSignal and aborts without timeout message', async () => {
+  const originalFetch = globalThis.fetch
+  const controller = new AbortController()
+  let receivedSignal: AbortSignal | null | undefined
+
+  globalThis.fetch = async (_input, init) => {
+    receivedSignal = init?.signal
+    return new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        reject(new DOMException('Aborted', 'AbortError'))
+      })
+    })
+  }
+
+  try {
+    const api = createApi('http://host', 'secret', { historyTimeoutMs: 60_000 })
+    const promise = api.listProjectHistory('my-proj', { page: 1, limit: 20 }, controller.signal)
+    assert.ok(receivedSignal)
+    controller.abort()
+    await assert.rejects(promise, (err: Error) => {
+      assert.equal(err.name, 'AbortError')
+      assert.ok(!err.message.includes('timed out'))
+      return true
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

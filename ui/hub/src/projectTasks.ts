@@ -362,6 +362,31 @@ export interface RetryOptions {
   backoffFactor?: number
   onRetry?: (attempt: number, error: unknown) => void
   sleep?: (ms: number) => Promise<void>
+  signal?: AbortSignal
+}
+
+function abortError(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('Aborted', 'AbortError')
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    return new Promise(resolve => setTimeout(resolve, ms))
+  }
+  if (signal.aborted) {
+    return Promise.reject(abortError(signal))
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(abortError(signal))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 export async function fetchWithRetry<T>(
@@ -373,15 +398,19 @@ export async function fetchWithRetry<T>(
     delayMs = 1000,
     backoffFactor = 1.5,
     onRetry,
-    sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+    sleep,
+    signal,
   } = options
 
   let attempt = 0
   while (true) {
+    if (signal?.aborted) {
+      throw abortError(signal)
+    }
     try {
       return await fn()
     } catch (err) {
-      if (attempt >= maxRetries) {
+      if (signal?.aborted || attempt >= maxRetries) {
         throw err
       }
       attempt++
@@ -389,7 +418,7 @@ export async function fetchWithRetry<T>(
         onRetry(attempt, err)
       }
       const waitTime = Math.round(delayMs * Math.pow(backoffFactor, attempt - 1))
-      await sleep(waitTime)
+      await (sleep ? sleep(waitTime) : sleepWithAbort(waitTime, signal))
     }
   }
 }

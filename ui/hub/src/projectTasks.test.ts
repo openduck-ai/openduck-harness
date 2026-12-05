@@ -538,3 +538,64 @@ test('fetchWithRetry throws when maxRetries is exceeded', async () => {
   assert.equal(callCount, 3)
   assert.deepEqual(retryAttempts, [1, 2])
 })
+
+test('fetchWithRetry stops immediately without retrying when signal aborts', async () => {
+  const preAborted = new AbortController()
+  preAborted.abort()
+  let preCalls = 0
+  await assert.rejects(
+    () =>
+      fetchWithRetry(
+        async () => {
+          preCalls++
+          return 'never'
+        },
+        { signal: preAborted.signal, maxRetries: 3 },
+      ),
+    (err: Error) => err.name === 'AbortError',
+  )
+  assert.equal(preCalls, 0)
+
+  const midController = new AbortController()
+  let midCalls = 0
+  let retryCount = 0
+  await assert.rejects(
+    () =>
+      fetchWithRetry(
+        async () => {
+          midCalls++
+          midController.abort()
+          throw new DOMException('Aborted', 'AbortError')
+        },
+        {
+          signal: midController.signal,
+          maxRetries: 3,
+          delayMs: 5000,
+          onRetry: () => {
+            retryCount++
+          },
+        },
+      ),
+    (err: Error) => err.name === 'AbortError',
+  )
+  assert.equal(midCalls, 1)
+  assert.equal(retryCount, 0)
+
+  const sleepController = new AbortController()
+  let sleepCalls = 0
+  const pending = fetchWithRetry(
+    async () => {
+      sleepCalls++
+      throw new Error('transient')
+    },
+    {
+      signal: sleepController.signal,
+      maxRetries: 3,
+      delayMs: 10_000,
+    },
+  )
+  await new Promise(resolve => setTimeout(resolve, 10))
+  sleepController.abort()
+  await assert.rejects(pending, (err: Error) => err.name === 'AbortError')
+  assert.equal(sleepCalls, 1)
+})

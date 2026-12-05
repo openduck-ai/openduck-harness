@@ -1682,7 +1682,7 @@ pub async fn stop_project_harness_job(
     })))
 }
 
-const DEFAULT_HARNESS_HISTORY_TIMEOUT_SECS: u64 = 60;
+const DEFAULT_HARNESS_HISTORY_TIMEOUT_SECS: u64 = 45;
 
 fn resolve_history_timeout(config: &ProjectHarnessConfig) -> std::time::Duration {
     if let Some(secs) = crate::config::env::get_var("HARNESS_HISTORY_TIMEOUT_SECS")
@@ -1694,6 +1694,39 @@ fn resolve_history_timeout(config: &ProjectHarnessConfig) -> std::time::Duration
         return std::time::Duration::from_secs(secs);
     }
     std::time::Duration::from_secs(DEFAULT_HARNESS_HISTORY_TIMEOUT_SECS)
+}
+
+fn map_project_history_result(
+    slug: &str,
+    timeout_duration: std::time::Duration,
+    history_res: Result<
+        Result<Vec<crate::control::harness::HarnessHistorySummaryDto>, tokio::task::JoinError>,
+        tokio::time::error::Elapsed,
+    >,
+) -> Result<
+    Vec<crate::control::harness::HarnessHistorySummaryDto>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    match history_res {
+        Ok(Ok(history)) => Ok(history),
+        Ok(Err(e)) => Err(bad(format!("Failed to list project history: {e}"))),
+        Err(_) => {
+            tracing::warn!(
+                project = %slug,
+                timeout_secs = timeout_duration.as_secs(),
+                "Project history listing timed out"
+            );
+            Err((
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(serde_json::json!({
+                    "error": format!(
+                        "Timed out loading project history after {}s",
+                        timeout_duration.as_secs()
+                    )
+                })),
+            ))
+        }
+    }
 }
 
 pub async fn list_project_history(
@@ -1714,18 +1747,7 @@ pub async fn list_project_history(
     );
     let tasks_fut = ProjectTaskStore::list_tasks(&tasks_dir);
     let (history_res, tasks_res) = tokio::join!(history_fut, tasks_fut);
-    let history = match history_res {
-        Ok(Ok(history)) => history,
-        Ok(Err(e)) => return Err(bad(format!("Failed to list project history: {e}"))),
-        Err(_) => {
-            tracing::warn!(
-                project = %slug,
-                timeout_secs = timeout_duration.as_secs(),
-                "Project history listing timed out"
-            );
-            Vec::new()
-        }
-    };
+    let history = map_project_history_result(&slug, timeout_duration, history_res)?;
     let names: HashMap<String, String> = tasks_res
         .unwrap_or_else(|_| Vec::new())
         .into_iter()
@@ -3201,19 +3223,19 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn test_resolve_history_timeout() {
-        // 1. Default fallback is 60s
+        // 1. Default fallback is 45s
         let default_config = ProjectHarnessConfig::default();
         assert_eq!(
             resolve_history_timeout(&default_config),
-            std::time::Duration::from_secs(60)
+            std::time::Duration::from_secs(45)
         );
 
         // 2. Project config override
         let mut custom_config = default_config.clone();
-        custom_config.execution.history_timeout_seconds = Some(45);
+        custom_config.execution.history_timeout_seconds = Some(30);
         assert_eq!(
             resolve_history_timeout(&custom_config),
-            std::time::Duration::from_secs(45)
+            std::time::Duration::from_secs(30)
         );
 
         // 3. Env var takes highest priority
@@ -3227,5 +3249,26 @@ mod tests {
         unsafe {
             std::env::remove_var("OPENDUCK_HARNESS_HISTORY_TIMEOUT_SECS");
         }
+    }
+
+    #[tokio::test]
+    async fn list_project_history_returns_504_on_timeout() {
+        let elapsed = tokio::time::timeout(
+            std::time::Duration::ZERO,
+            std::future::pending::<
+                Result<
+                    Vec<crate::control::harness::HarnessHistorySummaryDto>,
+                    tokio::task::JoinError,
+                >,
+            >(),
+        )
+        .await;
+        let err = map_project_history_result("demo", std::time::Duration::from_secs(45), elapsed)
+            .expect_err("timed-out history listing must return 504");
+        assert_eq!(err.0, StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(
+            err.1 .0.get("error").and_then(|v| v.as_str()),
+            Some("Timed out loading project history after 45s")
+        );
     }
 }

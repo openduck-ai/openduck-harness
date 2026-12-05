@@ -799,9 +799,14 @@ export function createApi(baseUrl: string, secret = '', options: ApiOptions = {}
           method: 'POST',
         },
       ),
-    listProjectHistory: (slug: string, paging?: TrajectoryPagingOptions) =>
+    listProjectHistory: (
+      slug: string,
+      paging?: TrajectoryPagingOptions,
+      signal?: AbortSignal,
+    ) =>
       request<HarnessHistoryResponse>(
         `/api/v1/projects/${encodeURIComponent(slug)}/harness/history${formatPagingQuery(paging)}`,
+        { signal },
       ),
     getProjectHistoryDetail: (
       slug: string,

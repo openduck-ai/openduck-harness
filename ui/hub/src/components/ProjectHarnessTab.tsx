@@ -516,6 +516,23 @@ export function ProjectHarnessTab({
   const inFlightConfigRef = useRef<Promise<void> | null>(null)
   const lastLoadedSlugRef = useRef<string | null>(null)
   const historyRequestIdRef = useRef<number>(0)
+  const historyAbortControllerRef = useRef<AbortController | null>(null)
+  const historyPageRef = useRef<number>(historyPage)
+  const historyPageSizeRef = useRef<number>(historyPageSize)
+
+  useEffect(() => {
+    historyPageRef.current = historyPage
+  }, [historyPage])
+
+  useEffect(() => {
+    historyPageSizeRef.current = historyPageSize
+  }, [historyPageSize])
+
+  useEffect(() => {
+    return () => {
+      historyAbortControllerRef.current?.abort()
+    }
+  }, [])
 
   // 1. History loader with automatic retries
   const loadHistory = useCallback(
@@ -524,11 +541,16 @@ export function ProjectHarnessTab({
       silent = false,
       force = false,
       maxRetries = 2,
+      pagingOverride?: { page?: number; limit?: number },
     ): Promise<void> => {
       if (!slug) return
       if (!force && inFlightHistoryRef.current) {
         return inFlightHistoryRef.current
       }
+
+      historyAbortControllerRef.current?.abort()
+      const controller = new AbortController()
+      historyAbortControllerRef.current = controller
 
       const reqId = ++historyRequestIdRef.current
       if (!silent) setSectionLoading('history')
@@ -536,17 +558,25 @@ export function ProjectHarnessTab({
       setHistoryError(null)
       setHistoryRetryAttempt(0)
 
+      const page = pagingOverride?.page ?? historyPageRef.current
+      const limit = pagingOverride?.limit ?? historyPageSizeRef.current
+
       const promise = (async () => {
         try {
           const histRes = await fetchWithRetry(
             () =>
-              api.listProjectHistory(slug, {
-                page: historyPage,
-                limit: historyPageSize,
-              }),
+              api.listProjectHistory(
+                slug,
+                {
+                  page,
+                  limit,
+                },
+                controller.signal,
+              ),
             {
               maxRetries,
               delayMs: 1000,
+              signal: controller.signal,
               onRetry: attempt => {
                 if (reqId === historyRequestIdRef.current) {
                   setHistoryRetryAttempt(attempt)
@@ -554,7 +584,7 @@ export function ProjectHarnessTab({
               },
             },
           )
-          if (reqId === historyRequestIdRef.current) {
+          if (reqId === historyRequestIdRef.current && !controller.signal.aborted) {
             const norm = normalizeHistoryResponse(histRes)
             setHistory(norm.items || [])
             setHistoryPagination(norm.pagination ?? null)
@@ -563,15 +593,18 @@ export function ProjectHarnessTab({
             setHistoryRetryAttempt(0)
           }
         } catch (err) {
-          if (reqId === historyRequestIdRef.current) {
+          if (!controller.signal.aborted && reqId === historyRequestIdRef.current) {
             const msg = err instanceof Error ? err.message : pageMessage('harness.page.errors.historyLoad')
             setHistoryError(msg)
             setHistoryRetryAttempt(0)
             if (!silent) setError(msg)
           }
         } finally {
-          inFlightHistoryRef.current = null
           if (reqId === historyRequestIdRef.current) {
+            inFlightHistoryRef.current = null
+            if (historyAbortControllerRef.current === controller) {
+              historyAbortControllerRef.current = null
+            }
             setLoadingHistory(false)
             setSectionLoading(prev => (prev === 'history' ? null : prev))
           }
@@ -581,61 +614,40 @@ export function ProjectHarnessTab({
       inFlightHistoryRef.current = promise
       return promise
     },
-    [api, historyPage, historyPageSize],
+    [api],
   )
 
   const handleHistoryPageChange = useCallback(
     (newPage: number) => {
+      historyPageRef.current = newPage
       setHistoryPage(newPage)
       if (selectedProjectSlug) {
-        void (async () => {
-          setLoadingHistory(true)
-          try {
-            const histRes = await api.listProjectHistory(selectedProjectSlug, {
-              page: newPage,
-              limit: historyPageSize,
-            })
-            const norm = normalizeHistoryResponse(histRes)
-            setHistory(norm.items || [])
-            setHistoryPagination(norm.pagination ?? null)
-          } catch (err) {
-            setHistoryError(err instanceof Error ? err.message : pageMessage('harness.page.errors.historyLoad'))
-          } finally {
-            setLoadingHistory(false)
-          }
-        })()
+        void loadHistory(selectedProjectSlug, false, true, 1, {
+          page: newPage,
+          limit: historyPageSizeRef.current,
+        })
       }
     },
-    [api, selectedProjectSlug, historyPageSize],
+    [selectedProjectSlug, loadHistory],
   )
 
   const handleHistoryPageSizeChange = useCallback(
     (newSize: number) => {
+      historyPageSizeRef.current = newSize
+      historyPageRef.current = 1
       setHistoryPageSize(newSize)
       setHistoryPage(1)
       try {
         localStorage.setItem('openduck.history.pageSize', String(newSize))
       } catch {}
       if (selectedProjectSlug) {
-        void (async () => {
-          setLoadingHistory(true)
-          try {
-            const histRes = await api.listProjectHistory(selectedProjectSlug, {
-              page: 1,
-              limit: newSize,
-            })
-            const norm = normalizeHistoryResponse(histRes)
-            setHistory(norm.items || [])
-            setHistoryPagination(norm.pagination ?? null)
-          } catch (err) {
-            setHistoryError(err instanceof Error ? err.message : pageMessage('harness.page.errors.historyLoad'))
-          } finally {
-            setLoadingHistory(false)
-          }
-        })()
+        void loadHistory(selectedProjectSlug, false, true, 1, {
+          page: 1,
+          limit: newSize,
+        })
       }
     },
-    [api, selectedProjectSlug],
+    [selectedProjectSlug, loadHistory],
   )
 
   const handleRetryHistory = useCallback(() => {
@@ -677,8 +689,8 @@ export function ProjectHarnessTab({
           setLoadedSections(prev => ({ ...prev, tasks: true, config: Boolean(configRes) }))
         }
 
-        // Fetch recent task history in background with automatic retries
-        void loadHistory(slug, true, true)
+        // Fetch recent task history in background without displacing an active request
+        void loadHistory(slug, true, false)
       } catch (err) {
         if (currentReqId === requestIdRef.current && !silent) {
           setError(err instanceof Error ? err.message : pageMessage('harness.page.errors.tasksLoad'))
@@ -814,6 +826,10 @@ export function ProjectHarnessTab({
     if (lastLoadedSlugRef.current !== selectedProjectSlug) {
       lastLoadedSlugRef.current = selectedProjectSlug
       historyRequestIdRef.current++
+      historyAbortControllerRef.current?.abort()
+      historyAbortControllerRef.current = null
+      inFlightHistoryRef.current = null
+      historyPageRef.current = 1
       setLoadedSections({})
       setHistory([])
       setHistoryPage(1)
@@ -893,7 +909,7 @@ export function ProjectHarnessTab({
     const fallbackInterval = setInterval(() => {
       if (document.hidden) return
       void loadTasksAndJobs(selectedProjectSlug, true)
-      if (subTab !== 'tasks') {
+      if (subTab !== 'tasks' && subTab !== 'history') {
         void loadSubTabData(selectedProjectSlug, subTab, true, true)
       }
     }, 45000)
@@ -920,7 +936,7 @@ export function ProjectHarnessTab({
           }
           void loadTasksAndJobs(selectedProjectSlug, true)
           if (subTab === 'history') {
-            void loadHistory(selectedProjectSlug, true)
+            void loadHistory(selectedProjectSlug, true, false)
           }
         } else if (event.type === 'task_upserted' || event.type === 'task_deleted') {
           void loadTasksAndJobs(selectedProjectSlug, true)
@@ -2107,6 +2123,7 @@ export function ProjectHarnessTab({
       const norm = normalizeHistoryResponse(historyRes)
       setHistory(norm.items)
       setHistoryPagination(norm.pagination ?? null)
+      historyPageRef.current = 1
       setHistoryPage(1)
       const historyList = norm.items
       const isThisLogOpen =

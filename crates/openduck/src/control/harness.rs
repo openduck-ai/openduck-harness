@@ -2128,6 +2128,161 @@ static CASSETTE_DIR_CACHE: LazyLock<
     Arc<RwLock<HashMap<PathBuf, (std::time::SystemTime, Vec<HarnessCassetteSummaryDto>)>>>,
 > = LazyLock::new(|| Arc::new(RwLock::new(HashMap::new())));
 
+const HISTORY_INDEX_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedSummaryEntry {
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    size: u64,
+    summary: HarnessHistorySummaryDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedHistoryIndex {
+    version: u32,
+    entries: HashMap<String, PersistedSummaryEntry>,
+}
+
+static HISTORY_DIR_SCAN_LOCKS: LazyLock<
+    std::sync::Mutex<HashMap<PathBuf, Arc<std::sync::Mutex<()>>>>,
+> = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+fn dir_scan_lock(dir: &Path) -> Arc<std::sync::Mutex<()>> {
+    let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let mut locks = HISTORY_DIR_SCAN_LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    locks
+        .entry(key)
+        .or_insert_with(|| Arc::new(std::sync::Mutex::new(())))
+        .clone()
+}
+
+fn system_time_parts(time: std::time::SystemTime) -> (u64, u32) {
+    let dur = time
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    (dur.as_secs(), dur.subsec_nanos())
+}
+
+fn default_history_index_root() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        None
+    }
+    #[cfg(not(test))]
+    {
+        Some(crate::config::paths::Paths::in_state_dir(
+            "harness_history_index",
+        ))
+    }
+}
+
+fn history_index_file_path(index_root: &Path, dir: &Path) -> PathBuf {
+    use sha2::Digest;
+    use std::fmt::Write;
+    let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let hash = sha2::Sha256::digest(canonical.to_string_lossy().as_bytes());
+    let mut hex = String::with_capacity(hash.len() * 2);
+    for byte in hash {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    index_root.join(format!("{hex}.json"))
+}
+
+fn load_persisted_history_index(index_path: &Path) -> HashMap<String, PersistedSummaryEntry> {
+    let Ok(bytes) = std::fs::read(index_path) else {
+        return HashMap::new();
+    };
+    let Ok(index) = serde_json::from_slice::<PersistedHistoryIndex>(&bytes) else {
+        return HashMap::new();
+    };
+    if index.version != HISTORY_INDEX_VERSION {
+        return HashMap::new();
+    }
+    index.entries
+}
+
+fn save_persisted_history_index(
+    index_path: &Path,
+    entries: &HashMap<String, PersistedSummaryEntry>,
+) {
+    let Some(parent) = index_path.parent() else {
+        return;
+    };
+    if !parent.exists() {
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            tracing::warn!(
+                error = %err,
+                path = %parent.display(),
+                "Failed to create history index directory"
+            );
+            return;
+        }
+    }
+    let payload = PersistedHistoryIndex {
+        version: HISTORY_INDEX_VERSION,
+        entries: entries.clone(),
+    };
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return;
+    };
+    let stem = index_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("history_index");
+    let tmp_path = parent.join(format!(".{stem}.{}.tmp", uuid::Uuid::now_v7().simple()));
+    if let Err(err) = std::fs::write(&tmp_path, bytes) {
+        tracing::warn!(
+            error = %err,
+            path = %tmp_path.display(),
+            "Failed to write history index temp file"
+        );
+        return;
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, index_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        tracing::warn!(
+            error = %err,
+            path = %index_path.display(),
+            "Failed to rename history index file"
+        );
+    }
+}
+
+fn upsert_persisted_history_index_entry(
+    index_root: &Path,
+    dir: &Path,
+    file_name: &str,
+    file_path: &Path,
+    summary: HarnessHistorySummaryDto,
+) {
+    let Ok(meta) = file_path.metadata() else {
+        return;
+    };
+    let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    let (mtime_secs, mtime_nanos) = system_time_parts(mtime);
+    let size = meta.len();
+
+    let scan_lock = dir_scan_lock(dir);
+    let _guard = scan_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let index_path = history_index_file_path(index_root, dir);
+    let mut entries = load_persisted_history_index(&index_path);
+    entries.insert(
+        file_name.to_string(),
+        PersistedSummaryEntry {
+            mtime_secs,
+            mtime_nanos,
+            size,
+            summary,
+        },
+    );
+    save_persisted_history_index(&index_path, &entries);
+}
+
 pub fn register_abort_handle(job_id: &str, handle: tokio::task::AbortHandle) {
     if let Ok(mut lock) = HARNESS_ABORT_HANDLES.write() {
         lock.insert(job_id.to_string(), handle);
@@ -2867,7 +3022,10 @@ fn write_persisted_run_named(
     }
     let summary = history_summary_from_payload(&file_path, payload);
     cache_history_summary_file(&file_path, summary.clone());
-    append_cached_history_dir(dir, summary);
+    append_cached_history_dir(dir, summary.clone());
+    if let Some(index_root) = default_history_index_root() {
+        upsert_persisted_history_index_entry(&index_root, dir, file_name, &file_path, summary);
+    }
     Ok(file_path)
 }
 
@@ -3101,10 +3259,110 @@ pub fn stop_active_job(job_id: &str, reason: Option<&str>) -> Result<HarnessRunR
     Ok(cancelled)
 }
 
+fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn rfind_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).rposition(|w| w == needle)
+}
+
+fn read_head_window(file: &mut std::fs::File, max_len: usize) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut buf = Vec::with_capacity(max_len.min(128 * 1024));
+    file.take(max_len as u64).read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn read_tail_window(
+    file: &mut std::fs::File,
+    file_len: u64,
+    max_len: usize,
+) -> Option<(u64, Vec<u8>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let tail_len = (max_len as u64).min(file_len);
+    let tail_start = file_len - tail_len;
+    file.seek(SeekFrom::Start(tail_start)).ok()?;
+    let mut buf = Vec::with_capacity(tail_len as usize);
+    file.take(tail_len).read_to_end(&mut buf).ok()?;
+    Some((tail_start, buf))
+}
+
+fn parse_history_summary_fast(path: &Path) -> Option<PersistedHarnessRunSummaryReader> {
+    const FAST_READ_THRESHOLD: u64 = 256 * 1024;
+    const HEAD_WINDOWS: [usize; 2] = [128 * 1024, 1024 * 1024];
+    const TAIL_WINDOWS: [usize; 2] = [256 * 1024, 2 * 1024 * 1024];
+    const HEAD_MARKER: &[u8] = b"\n    \"trajectory\": {";
+    const TAIL_MARKER: &[u8] = b"\n    },\n    \"recordedCassettePath\":";
+    const TAIL_CLOSING_BRACE_LEN: usize = b"\n    }".len();
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+
+    if file_len <= FAST_READ_THRESHOLD {
+        let bytes = std::fs::read(path).ok()?;
+        return serde_json::from_slice(&bytes).ok();
+    }
+
+    // Pretty-printed persisted runs place the multi-hundred-MB `trajectory` object
+    // between small header fields and `recordedCassettePath`..`providerStats` at the tail.
+    // Raw newlines cannot appear inside JSON strings, so these 4-space-indented keys
+    // let us excise `trajectory` without parsing hundreds of megabytes.
+    let mut head_match = None;
+    for &window in &HEAD_WINDOWS {
+        let head = read_head_window(&mut file, window)?;
+        if let Some(idx) = find_subsequence(&head, HEAD_MARKER) {
+            head_match = Some((head, idx));
+            break;
+        }
+        if head.len() < window {
+            break;
+        }
+    }
+
+    let mut tail_match = None;
+    for &window in &TAIL_WINDOWS {
+        let (tail_start, tail) = read_tail_window(&mut file, file_len, window)?;
+        if let Some(idx) = rfind_subsequence(&tail, TAIL_MARKER) {
+            tail_match = Some((tail_start, tail, idx));
+            break;
+        }
+        if (window as u64) >= file_len {
+            break;
+        }
+    }
+
+    if let (Some((head, h_idx)), Some((tail_start, tail, t_idx))) = (head_match, tail_match) {
+        if (h_idx as u64) < (tail_start + t_idx as u64) {
+            let suffix = &tail[t_idx + TAIL_CLOSING_BRACE_LEN..];
+            let mut stitched =
+                Vec::with_capacity(h_idx + b"\n    \"trajectory\": {}".len() + suffix.len());
+            stitched.extend_from_slice(&head[..h_idx]);
+            stitched.extend_from_slice(b"\n    \"trajectory\": {}");
+            stitched.extend_from_slice(suffix);
+            if let Ok(parsed) =
+                serde_json::from_slice::<PersistedHarnessRunSummaryReader>(&stitched)
+            {
+                return Some(parsed);
+            }
+        }
+    }
+
+    use std::io::Seek;
+    file.seek(std::io::SeekFrom::Start(0)).ok()?;
+    let reader = std::io::BufReader::with_capacity(256 * 1024, file);
+    serde_json::from_reader(reader).ok()
+}
+
 fn history_summary_from_file(path: &Path) -> Option<HarnessHistorySummaryDto> {
-    let file = std::fs::File::open(path).ok()?;
-    let reader = std::io::BufReader::new(file);
-    let p: PersistedHarnessRunSummaryReader = serde_json::from_reader(reader).ok()?;
+    let p = parse_history_summary_fast(path)?;
     let file_name = path
         .file_name()
         .unwrap_or_default()
@@ -3154,33 +3412,6 @@ fn history_summary_from_file(path: &Path) -> Option<HarnessHistorySummaryDto> {
         resume_subtask_title,
         provider_stats: run.provider_stats,
     })
-}
-
-fn cached_history_summary(path: &Path) -> Option<HarnessHistorySummaryDto> {
-    let meta = path.metadata().ok()?;
-    let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-    let size = meta.len();
-
-    if let Ok(lock) = HISTORY_SUMMARY_CACHE.read() {
-        if let Some(entry) = lock.get(path) {
-            if entry.mtime == mtime && entry.size == size {
-                return Some(entry.data.clone());
-            }
-        }
-    }
-
-    let summary = history_summary_from_file(path)?;
-    if let Ok(mut lock) = HISTORY_SUMMARY_CACHE.write() {
-        lock.insert(
-            path.to_path_buf(),
-            CachedSummary {
-                mtime,
-                size,
-                data: summary.clone(),
-            },
-        );
-    }
-    Some(summary)
 }
 
 fn report_summary_from_file(path: &Path) -> Option<HarnessReportSummaryDto> {
@@ -3292,6 +3523,14 @@ fn cached_cassette_summary(path: &Path) -> Option<HarnessCassetteSummaryDto> {
 }
 
 pub fn internal_list_history(dir: &Path) -> Result<Vec<HarnessHistorySummaryDto>> {
+    let index_root = default_history_index_root();
+    internal_list_history_with_index_root(dir, index_root.as_deref())
+}
+
+fn internal_list_history_with_index_root(
+    dir: &Path,
+    index_root: Option<&Path>,
+) -> Result<Vec<HarnessHistorySummaryDto>> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
@@ -3308,16 +3547,118 @@ pub fn internal_list_history(dir: &Path) -> Result<Vec<HarnessHistorySummaryDto>
         }
     }
 
-    let mut list = Vec::new();
-    for entry in std::fs::read_dir(dir)?.flatten() {
-        let path = entry.path();
-        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
-            if let Some(summary) = cached_history_summary(&path) {
-                list.push(summary);
+    let scan_lock = dir_scan_lock(dir);
+    let _scan_guard = scan_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    let dir_mtime = dir
+        .metadata()
+        .and_then(|m| m.modified())
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    if let Ok(lock) = HISTORY_DIR_CACHE.read() {
+        if let Some((cached_mtime, cached_list)) = lock.get(dir) {
+            if *cached_mtime == dir_mtime {
+                return Ok(cached_list.clone());
             }
         }
     }
+
+    let index_path = index_root.map(|root| history_index_file_path(root, dir));
+    let disk_entries = index_path
+        .as_deref()
+        .map(load_persisted_history_index)
+        .unwrap_or_default();
+
+    let mut list = Vec::new();
+    let mut current_entries: HashMap<String, PersistedSummaryEntry> = HashMap::new();
+    let mut index_dirty = false;
+
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(meta) = path.metadata() else {
+            continue;
+        };
+        let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        let (mtime_secs, mtime_nanos) = system_time_parts(mtime);
+        let size = meta.len();
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        let disk_matches = disk_entries.get(&file_name).filter(|d| {
+            d.mtime_secs == mtime_secs && d.mtime_nanos == mtime_nanos && d.size == size
+        });
+
+        let mut summary_opt = None;
+        if let Ok(lock) = HISTORY_SUMMARY_CACHE.read() {
+            if let Some(cached) = lock.get(&path) {
+                if cached.mtime == mtime && cached.size == size {
+                    summary_opt = Some(cached.data.clone());
+                }
+            }
+        }
+
+        if summary_opt.is_none() {
+            if let Some(disk_entry) = disk_matches {
+                let s = disk_entry.summary.clone();
+                if let Ok(mut lock) = HISTORY_SUMMARY_CACHE.write() {
+                    lock.insert(
+                        path.clone(),
+                        CachedSummary {
+                            mtime,
+                            size,
+                            data: s.clone(),
+                        },
+                    );
+                }
+                summary_opt = Some(s);
+            }
+        }
+
+        if summary_opt.is_none() {
+            if let Some(s) = history_summary_from_file(&path) {
+                if let Ok(mut lock) = HISTORY_SUMMARY_CACHE.write() {
+                    lock.insert(
+                        path.clone(),
+                        CachedSummary {
+                            mtime,
+                            size,
+                            data: s.clone(),
+                        },
+                    );
+                }
+                summary_opt = Some(s);
+            }
+        }
+
+        if let Some(summary) = summary_opt {
+            if index_path.is_some() {
+                if disk_matches.is_none() {
+                    index_dirty = true;
+                }
+                current_entries.insert(
+                    file_name,
+                    PersistedSummaryEntry {
+                        mtime_secs,
+                        mtime_nanos,
+                        size,
+                        summary: summary.clone(),
+                    },
+                );
+            }
+            list.push(summary);
+        }
+    }
     list.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+
+    if let Some(ref idx_path) = index_path {
+        if index_dirty || current_entries.len() != disk_entries.len() {
+            save_persisted_history_index(idx_path, &current_entries);
+        }
+    }
 
     let dir_mtime = dir
         .metadata()
@@ -7279,5 +7620,220 @@ mod tests {
         assert!(receipt.total_cost.is_none());
         assert!(receipt.single_flagship_cost.is_none());
         assert_eq!(receipt.files_modified, vec!["README.md".to_string()]);
+    }
+
+    #[test]
+    fn history_summary_fast_parser_matches_full_parse_on_large_trajectory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut run = run_with_provider_call("opencode_go", "gpt-6-luna", Some(0.42));
+        run.task_id = "large-history-task".into();
+        run.status = RunStatus::Cancelled;
+        run.step_count = 40;
+        run.tool_calls_count = 12;
+        run.duration_ms = 98_765;
+        run.final_answer = Some("Partial answer with\nnewlines and \"quotes\"".into());
+        run.recorded_cassette_path = Some(".goose/cassettes/demo.json".into());
+        run.project_slug = Some("demo-proj".into());
+
+        // Inflate trajectory well past FAST_READ_THRESHOLD (256 KiB) and HEAD_WINDOWS[0] (128 KiB).
+        let big_output = "x".repeat(20_000);
+        run.trajectory.steps = (0..25)
+            .map(|idx| TrajectoryStep {
+                step_number: idx,
+                timestamp: Utc::now(),
+                action: AgentAction::CallTools(vec![ToolCallRequest::new(
+                    format!("call-{idx}"),
+                    "read_file",
+                    serde_json::json!({
+                        "path": "src/lib.rs",
+                        "note": "\n    },\n    \"recordedCassettePath\": \"decoy\"",
+                    }),
+                )]),
+                tool_results: Some(vec![openduck_harness::types::ToolCallResponse {
+                    id: format!("call-{idx}"),
+                    name: "read_file".into(),
+                    output: big_output.clone(),
+                    is_error: false,
+                }]),
+                duration_ms: 15,
+                token_usage: None,
+                llm_request: None,
+                llm_response: None,
+                judgments: None,
+                provider_calls: run.trajectory.steps[0].provider_calls.clone(),
+            })
+            .collect();
+        run.provider_stats = Some(openduck_harness::telemetry::TaskProviderStats::from_steps(
+            &run.trajectory.steps,
+            Some(&run.trajectory.policy_name),
+        ));
+
+        let mut checkpoint = openduck_harness::checkpoint_from_trajectory(
+            "large-history-task",
+            "sess-big",
+            RunStatus::Cancelled,
+            Some("stopped".into()),
+            &[],
+        );
+        checkpoint.compacted_summary = "Completed step 1".into();
+        checkpoint.resume_subtask_id = Some("sub-2".into());
+        checkpoint.subtask_plan = serde_json::from_value(serde_json::json!([
+            { "id": "sub-1", "title": "First subtask", "description": "d1" },
+            { "id": "sub-2", "title": "Resume target", "description": "d2" }
+        ]))
+        .unwrap();
+        run.continuation = Some(checkpoint);
+
+        let payload = PersistedHarnessRun {
+            job_type: "task".into(),
+            started_at: "2026-12-01T10:00:00Z".into(),
+            project_slug: Some("demo-proj".into()),
+            error: Some("Cancelled by user".into()),
+            run_response: run,
+        };
+        let path = tmp.path().join("large_run.json");
+        let pretty = serde_json::to_string_pretty(&payload).unwrap();
+        assert!(pretty.len() > 400 * 1024);
+        std::fs::write(&path, pretty).unwrap();
+
+        let fast = history_summary_from_file(&path).expect("fast summary should succeed");
+        let full_file = std::fs::File::open(&path).unwrap();
+        let full_parsed: PersistedHarnessRunSummaryReader =
+            serde_json::from_reader(std::io::BufReader::new(full_file)).unwrap();
+
+        assert_eq!(fast.id, "large_run");
+        assert_eq!(fast.file_name, "large_run.json");
+        assert_eq!(fast.task_id, full_parsed.run_response.task_id);
+        assert_eq!(fast.job_type, full_parsed.job_type);
+        assert_eq!(fast.status, full_parsed.run_response.status);
+        assert_eq!(fast.step_count, full_parsed.run_response.step_count);
+        assert_eq!(
+            fast.tool_calls_count,
+            full_parsed.run_response.tool_calls_count
+        );
+        assert_eq!(fast.duration_ms, full_parsed.run_response.duration_ms);
+        assert_eq!(fast.final_answer, full_parsed.run_response.final_answer);
+        assert_eq!(fast.started_at, full_parsed.started_at);
+        assert_eq!(
+            fast.recorded_cassette_path,
+            full_parsed.run_response.recorded_cassette_path
+        );
+        assert_eq!(fast.project_slug, full_parsed.project_slug);
+        assert_eq!(fast.error, full_parsed.error);
+        assert!(fast.continuable);
+        assert_eq!(fast.progress_summary.as_deref(), Some("Completed step 1"));
+        assert_eq!(fast.resume_subtask_id.as_deref(), Some("sub-2"));
+        assert_eq!(fast.resume_subtask_title.as_deref(), Some("Resume target"));
+        assert_eq!(
+            fast.provider_stats.as_ref().map(|s| s.total_calls),
+            full_parsed
+                .run_response
+                .provider_stats
+                .as_ref()
+                .map(|s| s.total_calls)
+        );
+    }
+
+    #[test]
+    fn history_summary_falls_back_on_minified_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut run = sample_run_dto("minified-task");
+        run.final_answer = Some("z".repeat(300 * 1024));
+        let payload = PersistedHarnessRun {
+            job_type: "task".into(),
+            started_at: "2026-12-01T11:00:00Z".into(),
+            project_slug: Some("acme".into()),
+            error: None,
+            run_response: run,
+        };
+        let path = tmp.path().join("minified.json");
+        let compact = serde_json::to_string(&payload).unwrap();
+        assert!(compact.len() > 256 * 1024);
+        assert!(!compact.contains('\n'));
+        std::fs::write(&path, compact).unwrap();
+
+        let summary = history_summary_from_file(&path).expect("fallback parser should succeed");
+        assert_eq!(summary.task_id, "minified-task");
+        assert_eq!(summary.project_slug.as_deref(), Some("acme"));
+    }
+
+    #[test]
+    fn disk_index_persists_across_memory_cache_clear_and_detects_updates_and_deletions() {
+        let runs_tmp = tempfile::tempdir().unwrap();
+        let index_tmp = tempfile::tempdir().unwrap();
+
+        let p1 = write_run(runs_tmp.path(), "run_1.json", sample_run_dto("task-one"));
+        let p2 = write_run(runs_tmp.path(), "run_2.json", sample_run_dto("task-two"));
+
+        let first =
+            internal_list_history_with_index_root(runs_tmp.path(), Some(index_tmp.path())).unwrap();
+        assert_eq!(first.len(), 2);
+
+        let index_file = history_index_file_path(index_tmp.path(), runs_tmp.path());
+        assert!(index_file.exists());
+
+        // Clear all in-memory caches so the next listing must rely on the disk index.
+        if let Ok(mut lock) = HISTORY_DIR_CACHE.write() {
+            lock.remove(runs_tmp.path());
+        }
+        if let Ok(mut lock) = HISTORY_SUMMARY_CACHE.write() {
+            lock.remove(&p1);
+            lock.remove(&p2);
+        }
+
+        // Replace p1 with invalid JSON in-place? No, modify task_id and change size/mtime,
+        // while keeping p2 untouched to confirm p2 comes from disk index and p1 refreshes.
+        let mut updated_run = sample_run_dto("task-one-updated-long-id");
+        updated_run.step_count = 99;
+        let updated_payload = PersistedHarnessRun {
+            job_type: "task".into(),
+            started_at: "2026-12-01T12:00:00Z".into(),
+            project_slug: Some("acme".into()),
+            error: None,
+            run_response: updated_run,
+        };
+        std::fs::write(&p1, serde_json::to_string_pretty(&updated_payload).unwrap()).unwrap();
+        std::fs::remove_file(&p2).unwrap();
+
+        let second =
+            internal_list_history_with_index_root(runs_tmp.path(), Some(index_tmp.path())).unwrap();
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].task_id, "task-one-updated-long-id");
+        assert_eq!(second[0].step_count, 99);
+
+        let persisted_entries = load_persisted_history_index(&index_file);
+        assert_eq!(persisted_entries.len(), 1);
+        assert!(persisted_entries.contains_key("run_1.json"));
+        assert!(!persisted_entries.contains_key("run_2.json"));
+    }
+
+    #[test]
+    fn internal_list_history_single_flight_deduplicates_concurrent_cold_scans() {
+        let runs_tmp = tempfile::tempdir().unwrap();
+        let index_tmp = tempfile::tempdir().unwrap();
+        for idx in 0..8 {
+            write_run(
+                runs_tmp.path(),
+                &format!("run_{idx}.json"),
+                sample_run_dto(&format!("task-{idx}")),
+            );
+        }
+
+        let dir_path = runs_tmp.path().to_path_buf();
+        let idx_path = index_tmp.path().to_path_buf();
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let d = dir_path.clone();
+                let i = idx_path.clone();
+                std::thread::spawn(move || {
+                    internal_list_history_with_index_root(&d, Some(&i)).unwrap()
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            let res = handle.join().unwrap();
+            assert_eq!(res.len(), 8);
+        }
     }
 }
