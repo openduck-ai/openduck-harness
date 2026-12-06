@@ -1,11 +1,16 @@
 import { useTranslation } from 'react-i18next'
 import { formatDateTime } from '../i18n/format.ts'
 import { useState, useMemo, useEffect, useRef } from 'react'
-import type {
-  createApi,
-  ProjectTaskDefinition,
-  ProjectTaskSummary,
+import {
+  defaultSchedule,
+  parseFriendlySchedule,
+  scheduleToCron,
+  type createApi,
+  type FriendlySchedule,
+  type ProjectTaskDefinition,
+  type ProjectTaskSummary,
 } from '@aaif/goose-hub-core'
+import { TaskScheduleFields } from './TaskScheduleFields'
 import {
   ListTodo,
   Play,
@@ -44,7 +49,8 @@ interface TaskFormData {
   tagsString: string
   prompt: string
   dynamicPrompt: boolean
-  cron: string
+  schedule: FriendlySchedule
+  schedulePaused: boolean
   verifierCommand: string
   maxTurns: string
 }
@@ -56,7 +62,8 @@ const emptyFormData: TaskFormData = {
   tagsString: '',
   prompt: '',
   dynamicPrompt: false,
-  cron: '',
+  schedule: { ...defaultSchedule },
+  schedulePaused: false,
   verifierCommand: '',
   maxTurns: '',
 }
@@ -158,7 +165,8 @@ export function ProjectChatTasksDrawer({
         tagsString: (fullDef.tags || []).join(', '),
         prompt: fullDef.prompt || '',
         dynamicPrompt: Boolean(fullDef.dynamicPrompt),
-        cron: fullDef.cron || '',
+        schedule: parseFriendlySchedule(fullDef.cron),
+        schedulePaused: Boolean(fullDef.cron) && Boolean(fullDef.schedulePaused),
         verifierCommand: verifierCmd,
         maxTurns: fullDef.maxTurns ? String(fullDef.maxTurns) : '',
       })
@@ -170,7 +178,8 @@ export function ProjectChatTasksDrawer({
         tagsString: (task.tags || []).join(', '),
         prompt: '',
         dynamicPrompt: Boolean(task.dynamicPrompt),
-        cron: task.cron || '',
+        schedule: parseFriendlySchedule(task.cron),
+        schedulePaused: Boolean(task.cron) && Boolean(task.schedulePaused),
         verifierCommand: '',
         maxTurns: '',
       })
@@ -218,6 +227,8 @@ export function ProjectChatTasksDrawer({
       ? parseInt(formData.maxTurns.trim(), 10)
       : undefined
 
+    const cron = scheduleToCron(formData.schedule)
+
     const payload: ProjectTaskDefinition = {
       id,
       name: formData.name.trim() || undefined,
@@ -225,7 +236,8 @@ export function ProjectChatTasksDrawer({
       tags,
       prompt,
       dynamicPrompt: formData.dynamicPrompt,
-      cron: formData.cron.trim() || undefined,
+      cron,
+      schedulePaused: Boolean(cron) && Boolean(formData.schedulePaused),
       verifier: verifier as any,
       maxTurns: isNaN(maxTurns as number) ? undefined : maxTurns,
     }
@@ -467,28 +479,25 @@ export function ProjectChatTasksDrawer({
                 </label>
               </div>
 
-              <div className="form-row-2">
-                <div className="form-group">
-                  <label className="form-label">{t('chat.tasks.cron')}</label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={formData.cron}
-                    onChange={e => setFormData({ ...formData, cron: e.target.value })}
-                    placeholder={t('chat.tasks.cronPlaceholder')}
-                  />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">{t('chat.tasks.maxTurns')}</label>
-                  <input
-                    type="number"
-                    className="form-input"
-                    value={formData.maxTurns}
-                    onChange={e => setFormData({ ...formData, maxTurns: e.target.value })}
-                    placeholder={t('chat.tasks.turnsPlaceholder')}
-                    min={1}
-                  />
-                </div>
+              <TaskScheduleFields
+                schedule={formData.schedule}
+                schedulePaused={formData.schedulePaused}
+                onScheduleChange={schedule => setFormData({ ...formData, schedule })}
+                onSchedulePausedChange={schedulePaused =>
+                  setFormData({ ...formData, schedulePaused })
+                }
+              />
+
+              <div className="form-group">
+                <label className="form-label">{t('chat.tasks.maxTurns')}</label>
+                <input
+                  type="number"
+                  className="form-input"
+                  value={formData.maxTurns}
+                  onChange={e => setFormData({ ...formData, maxTurns: e.target.value })}
+                  placeholder={t('chat.tasks.turnsPlaceholder')}
+                  min={1}
+                />
               </div>
 
               <div className="form-group">
@@ -633,6 +642,11 @@ export function ProjectChatTasksDrawer({
                               <span className="meta-badge cron-badge" title={t('chat.tasks.scheduleTooltip', { cron: task.cron })}>
                                 <Clock size={11} />
                                 <span>{task.cron}</span>
+                              </span>
+                            )}
+                            {task.cron && task.schedulePaused && (
+                              <span className="meta-badge">
+                                <span>{t('harness.page.tasks.autoRunOff')}</span>
                               </span>
                             )}
                             {task.dynamicPrompt && (

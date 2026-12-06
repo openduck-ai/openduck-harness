@@ -1191,6 +1191,9 @@
       },
       "schedule": {
         "automatic": "自动运行",
+        "cronHint": "按本机时区的 5 段式 Cron（分 时 日 月 星期），例如 0 2,16 * * * 表示每天 02:00 和 16:00",
+        "cronLabel": "Cron 表达式",
+        "customOption": "自定义 Cron",
         "dailyOption": "每天",
         "dayLabel": "日期",
         "days": {
@@ -1203,6 +1206,7 @@
           "wednesday": "星期三"
         },
         "description": {
+          "custom": "Cron：{{cron}}",
           "daily": "每天 {{time}}",
           "manual": "仅在点击运行时",
           "paused": "{{description}} — 自动运行已关闭",

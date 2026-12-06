@@ -1,10 +1,11 @@
-export type ScheduleKind = 'none' | 'hourly' | 'daily' | 'weekdays' | 'weekly'
+export type ScheduleKind = 'none' | 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'custom'
 
 export type FriendlySchedule = {
   kind: ScheduleKind
   hour: number
   minute: number
   weekday: number
+  customCron?: string
 }
 
 export const WEEKDAYS = [
@@ -117,19 +118,20 @@ export function formatClock(hour: number, minute: number): string {
 }
 
 export function parseFriendlySchedule(cron?: string | null): FriendlySchedule {
-  if (!cron?.trim()) {
+  const trimmed = cron?.trim()
+  if (!trimmed) {
     return { ...defaultSchedule }
   }
-  const fields = cronFields(cron)
+  const fields = cronFields(trimmed)
   if (!fields) {
-    return { ...defaultSchedule }
+    return { ...defaultSchedule, kind: 'custom', customCron: trimmed }
   }
 
   const minute = isSingleNumber(fields.minute) ? clampMinute(Number(fields.minute)) : 0
   const hour = isSingleNumber(fields.hour) ? clampHour(Number(fields.hour)) : 9
   const starDate = fields.dayOfMonth === '*' && fields.month === '*'
 
-  if (starDate && fields.hour === '*' && fields.dayOfWeek === '*') {
+  if (starDate && fields.hour === '*' && fields.dayOfWeek === '*' && fields.minute === '0') {
     return { kind: 'hourly', hour: 0, minute: 0, weekday: 0 }
   }
 
@@ -144,15 +146,17 @@ export function parseFriendlySchedule(cron?: string | null): FriendlySchedule {
     if (weekday !== null) {
       return { kind: 'weekly', hour, minute, weekday }
     }
-    return { kind: 'daily', hour, minute, weekday: 0 }
   }
 
-  return { ...defaultSchedule }
+  return { ...defaultSchedule, kind: 'custom', customCron: trimmed }
 }
 
 export function scheduleToCron(schedule: FriendlySchedule): string | undefined {
   if (schedule.kind === 'none') {
     return undefined
+  }
+  if (schedule.kind === 'custom') {
+    return schedule.customCron?.trim() || undefined
   }
   const minute = clampMinute(schedule.minute)
   const hour = clampHour(schedule.hour)
@@ -182,6 +186,8 @@ export function describeSchedule(schedule: FriendlySchedule): string {
       return `Weekdays at ${time}`
     case 'weekly':
       return `Every ${WEEKDAYS[schedule.weekday] ?? WEEKDAYS[0]} at ${time}`
+    case 'custom':
+      return schedule.customCron?.trim() ? `Cron: ${schedule.customCron.trim()}` : 'Custom cron'
   }
 }
 

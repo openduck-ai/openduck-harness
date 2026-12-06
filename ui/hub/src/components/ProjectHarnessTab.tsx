@@ -23,10 +23,7 @@ import {
 import {
   defaultSchedule,
   parseFriendlySchedule,
-  parseTimeInput,
   scheduleToCron,
-  timeInputValue,
-  WEEKDAYS,
   type createApi,
   type FriendlySchedule,
   type HarnessActiveJob,
@@ -46,8 +43,8 @@ import {
   type ProjectTaskEstimateResponse,
   type ProjectTaskSummary,
   type TaskDraftMessage,
-  type ScheduleKind,
 } from '@aaif/goose-hub-core'
+import { TaskScheduleFields } from './TaskScheduleFields'
 import { inspectProjectHarnessJob } from '../api.ts'
 import { projectModelChoices, projectProviderChoices } from '../projectProviderOptions.ts'
 import { CopyLinkButton } from './CopyLinkButton'
@@ -253,6 +250,7 @@ export function ProjectHarnessTab({
       case 'daily': description = t('harness.page.schedule.description.daily', { time }); break
       case 'weekdays': description = t('harness.page.schedule.description.weekdays', { time }); break
       case 'weekly': description = t('harness.page.schedule.description.weekly', { day: weekdays[parsed.weekday] ?? weekdays[0], time }); break
+      case 'custom': description = parsed.customCron?.trim() ? t('harness.page.schedule.description.custom', { cron: parsed.customCron.trim() }) : t('harness.page.schedule.customOption'); break
     }
     return paused ? t('harness.page.schedule.description.paused', { description }) : description
   }
@@ -3310,66 +3308,16 @@ export function ProjectHarnessTab({
                   </button>
                   {taskCreatorExpanded.schedule && (
                     <div className="inline-task-section-body">
-                      <div className="form-group">
-                        <label className="form-label">{t('harness.page.schedule.automatic')}</label>
-                        <select
-                          className="form-input"
-                          value={schedule.kind}
-                          onChange={e =>
-                            setSchedule({
-                              ...schedule,
-                              kind: e.target.value as ScheduleKind,
-                            })
-                          }
-                        >
-                          <option value="none">{t('harness.page.schedule.manualOption')}</option>
-                          <option value="hourly">{t('harness.page.schedule.hourly')}</option>
-                          <option value="daily">{t('harness.page.schedule.dailyOption')}</option>
-                          <option value="weekdays">{t('harness.page.schedule.weekdaysOption')}</option>
-                          <option value="weekly">{t('harness.page.schedule.weeklyOption')}</option>
-                        </select>
-                        {schedule.kind !== 'none' && schedule.kind !== 'hourly' && (
-                          <div className="schedule-fields">
-                            {schedule.kind === 'weekly' && (
-                              <label className="form-group">
-                                <span className="form-label">{t('harness.page.schedule.dayLabel')}</span>
-                                <select
-                                  className="form-input"
-                                  value={schedule.weekday}
-                                  onChange={e =>
-                                    setSchedule({
-                                      ...schedule,
-                                      weekday: Number(e.target.value),
-                                    })
-                                  }
-                                >
-                                  {WEEKDAYS.map((day, index) => (
-                                    <option key={day} value={index}>
-                                      {weekdays[index]}
-                                    </option>
-                                  ))}
-                                </select>
-                              </label>
-                            )}
-                            <label className="form-group">
-                              <span className="form-label">{t('harness.page.schedule.timeLabel')}</span>
-                              <input
-                                type="time"
-                                className="form-input"
-                                value={timeInputValue(schedule.hour, schedule.minute)}
-                                onChange={e =>
-                                  setSchedule({
-                                    ...schedule,
-                                    ...parseTimeInput(e.target.value),
-                                  })
-                                }
-                              />
-                            </label>
-                          </div>
-                  )}
-                      </div>
+                      <TaskScheduleFields
+                        schedule={schedule}
+                        schedulePaused={Boolean(taskForm.schedulePaused)}
+                        onScheduleChange={setSchedule}
+                        onSchedulePausedChange={paused =>
+                          setTaskForm(prev => ({ ...prev, schedulePaused: paused }))
+                        }
+                      />
                     </div>
-                )}
+                  )}
                 </div>
 
               <div className="editor-button-row">

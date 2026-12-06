@@ -32,6 +32,7 @@ export const SCHEDULE_KINDS: readonly ScheduleKind[] = [
   'daily',
   'weekdays',
   'weekly',
+  'custom',
 ]
 
 export interface TaskCreateDraftForm {
@@ -55,6 +56,7 @@ export interface TaskCreateDraftSchedule {
   hour: number
   minute: number
   weekday: number
+  customCron?: string
 }
 
 export interface TaskCreateDraftVerifier {
@@ -270,11 +272,14 @@ function sanitizeForm(value: unknown): TaskCreateDraftForm {
 function sanitizeSchedule(value: unknown): TaskCreateDraftSchedule {
   const record = asRecord(value)
   const fallback = defaultTaskCreateDraftSchedule()
+  const kind = oneOf(record.kind, SCHEDULE_KINDS, fallback.kind)
+  const customCron = text(record.customCron, '')
   return {
-    kind: oneOf(record.kind, SCHEDULE_KINDS, fallback.kind),
+    kind,
     hour: int(record.hour, fallback.hour, 0, 23),
     minute: int(record.minute, fallback.minute, 0, 59),
     weekday: int(record.weekday, fallback.weekday, 0, 6),
+    ...(customCron ? { customCron } : {}),
   }
 }
 

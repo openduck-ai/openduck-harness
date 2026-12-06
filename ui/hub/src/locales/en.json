@@ -1191,6 +1191,9 @@
       },
       "schedule": {
         "automatic": "Run automatically",
+        "cronHint": "5-field cron in local time (min hour day month weekday), e.g. 0 2,16 * * * runs at 02:00 & 16:00",
+        "cronLabel": "Cron expression",
+        "customOption": "Custom cron",
         "dailyOption": "Every day",
         "dayLabel": "On",
         "days": {
@@ -1203,6 +1206,7 @@
           "wednesday": "Wednesday"
         },
         "description": {
+          "custom": "Cron: {{cron}}",
           "daily": "Every day at {{time}}",
           "manual": "Only when you click Run",
           "paused": "{{description}} — auto-run is off",
