@@ -122,7 +122,7 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 12_000
 export const GIT_COMMIT_TIMEOUT_MS = 300_000
 export const GIT_COMMIT_MESSAGE_TIMEOUT_MS = 90_000
 export const GIT_MUTATE_TIMEOUT_MS = 120_000
-export const GIT_READ_TIMEOUT_MS = 30_000
+export const GIT_READ_TIMEOUT_MS = 45_000
 export const DEFAULT_HISTORY_TIMEOUT_MS = 60_000
 
 export function normalizeHistoryResponse(

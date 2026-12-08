@@ -561,6 +561,7 @@ export interface GitRepositoryEntry {
   path: string
   status: GitStatusResponse
   custom?: boolean
+  statusError?: string
 }
 
 export interface GitRepositoriesResponse {

@@ -13,6 +13,7 @@ import {
   formatRepoActionSuccess,
   renderGitNotice,
   resolveActionTargetRepo,
+  resolveGitLoadError,
 } from './gitRepositories.ts'
 
 function buildRepositoryActionRequest(
@@ -612,4 +613,81 @@ test('executeRowAction and executeComposerCommit support explicit paths', () => 
   assert.equal(composerReq.action, 'commit')
   assert.equal(composerReq.message, 'feat: add feature')
   assert.deepEqual(composerReq.paths, ['lib.ts'])
+})
+
+test('resolveGitLoadError surfaces real timeout errors instead of noRepositories', () => {
+  const err = resolveGitLoadError({
+    activeStatus: null,
+    repositories: [],
+    targetRepo: '.',
+    statusError: new Error('Request timed out after 30000ms'),
+    reposError: new Error('Request timed out after 30000ms'),
+  })
+  assert.deepEqual(err, { kind: 'raw', message: 'Request timed out after 30000ms' })
+})
+
+test('resolveGitLoadError surfaces repo statusError when repo is preserved', () => {
+  const err = resolveGitLoadError({
+    activeStatus: null,
+    repositories: [
+      {
+        path: '.',
+        custom: false,
+        statusError: 'git status timed out after 30s',
+        status: {
+          isRepo: true,
+          branch: 'master',
+          detached: false,
+          ahead: 0,
+          behind: 0,
+          files: [],
+        },
+      },
+    ],
+    targetRepo: '.',
+    statusError: new Error('git status timed out after 30s'),
+    reposError: null,
+  })
+  assert.deepEqual(err, { kind: 'raw', message: 'git status timed out after 30s' })
+})
+
+test('resolveGitLoadError falls back to noRepositories for non-git projects', () => {
+  const err = resolveGitLoadError({
+    activeStatus: null,
+    repositories: [],
+    targetRepo: '.',
+    statusError: new Error('Not a git repository'),
+    reposError: null,
+  })
+  assert.deepEqual(err, { kind: 'fallback', key: 'git.page.noRepositories' })
+})
+
+test('resolveGitLoadError returns null when activeStatus is loaded without errors', () => {
+  const err = resolveGitLoadError({
+    activeStatus: {
+      isRepo: true,
+      branch: 'main',
+      detached: false,
+      ahead: 0,
+      behind: 0,
+      files: [],
+    },
+    repositories: [
+      {
+        path: '.',
+        status: {
+          isRepo: true,
+          branch: 'main',
+          detached: false,
+          ahead: 0,
+          behind: 0,
+          files: [],
+        },
+      },
+    ],
+    targetRepo: '.',
+    statusError: null,
+    reposError: null,
+  })
+  assert.equal(err, null)
 })

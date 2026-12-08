@@ -27,6 +27,8 @@ import {
   executeRowAction,
   formatRepoActionSuccess,
   renderGitNotice,
+  resolveGitLoadError,
+  type GitError,
   type GitNotice,
 } from '../gitRepositories'
 
@@ -179,8 +181,6 @@ function GitDiffView({
   )
 }
 
-type GitError = { kind: 'raw'; message: string } | { kind: 'fallback'; key: string }
-
 interface ProjectGitProps {
   api: ReturnType<typeof createApi>
   slug: string
@@ -240,10 +240,16 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
     setLoading(true)
     setError(null)
     try {
-      const [nextStatus, reposResult] = await Promise.all([
-        api.getGitStatus(slug, selectedRepoPath).catch(() => null),
-        api.getGitRepositories(slug).catch(() => null),
+      const [statusOutcome, reposOutcome, initialLogOutcome] = await Promise.allSettled([
+        api.getGitStatus(slug, selectedRepoPath),
+        api.getGitRepositories(slug),
+        api.getGitLog(slug, 150, selectedRepoPath),
       ])
+      const nextStatus = statusOutcome.status === 'fulfilled' ? statusOutcome.value : null
+      let activeStatusError: unknown =
+        statusOutcome.status === 'rejected' ? statusOutcome.reason : null
+      const reposResult = reposOutcome.status === 'fulfilled' ? reposOutcome.value : null
+      const reposError = reposOutcome.status === 'rejected' ? reposOutcome.reason : null
       const repos = reposResult?.repositories ?? []
       setRepositories(repos)
 
@@ -254,18 +260,39 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
       }
 
       let activeStatus = nextStatus
+      let nextLog: GitLogResponse | null =
+        initialLogOutcome.status === 'fulfilled' ? initialLogOutcome.value : null
+      let logError: unknown =
+        initialLogOutcome.status === 'rejected' ? initialLogOutcome.reason : null
+
       if (targetRepo !== selectedRepoPath) {
-        activeStatus =
-          (await api.getGitStatus(slug, targetRepo).catch(() => null)) ??
-          repos.find(r => r.path === targetRepo)?.status ??
-          null
+        const [targetStatusOutcome, targetLogOutcome] = await Promise.allSettled([
+          api.getGitStatus(slug, targetRepo),
+          api.getGitLog(slug, 150, targetRepo),
+        ])
+        if (targetStatusOutcome.status === 'fulfilled') {
+          activeStatus = targetStatusOutcome.value
+          activeStatusError = null
+        } else {
+          activeStatusError = targetStatusOutcome.reason
+          const matched = repos.find(r => r.path === targetRepo)
+          activeStatus = matched && !matched.statusError ? matched.status : null
+        }
+        if (targetLogOutcome.status === 'fulfilled') {
+          nextLog = targetLogOutcome.value
+          logError = null
+        } else {
+          nextLog = null
+          logError = targetLogOutcome.reason
+        }
       } else if (!activeStatus && repos.length > 0) {
-        activeStatus = repos.find(r => r.path === targetRepo)?.status ?? null
+        const matched = repos.find(r => r.path === targetRepo)
+        if (matched && !matched.statusError) {
+          activeStatus = matched.status
+        }
       }
 
       setStatus(activeStatus)
-
-      const nextLog = await api.getGitLog(slug, 150, targetRepo).catch(() => null)
       setHistory(nextLog)
 
       if (activeStatus) {
@@ -277,8 +304,16 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
         setSelectedPaths(new Set())
       }
 
-      if (!activeStatus && repos.length === 0) {
-        setError({ kind: 'fallback', key: 'git.page.noRepositories' })
+      const loadError = resolveGitLoadError({
+        activeStatus,
+        repositories: repos,
+        targetRepo,
+        statusError: activeStatusError,
+        reposError,
+        logError,
+      })
+      if (loadError) {
+        setError(loadError)
       }
     } catch (cause) {
       setStatus(null)
@@ -788,7 +823,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                     {typeof repo.status.behind === 'number' && repo.status.behind > 0 && (
                       <span className="git-repo-behind-badge">↓{repo.status.behind}</span>
                     )}
-                    {count > 0 ? (
+                    {repo.statusError ? (
+                      <span className="git-repo-dirty-badge" title={repo.statusError}>
+                        !
+                      </span>
+                    ) : count > 0 ? (
                       <span className="git-repo-dirty-badge">{count}</span>
                     ) : (
                       <span className="git-repo-clean-badge">✓</span>

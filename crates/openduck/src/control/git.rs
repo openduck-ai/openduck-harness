@@ -297,6 +297,7 @@ const ADD_TIMEOUT: Duration = Duration::from_secs(60);
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(120);
 const MUTATE_TIMEOUT: Duration = Duration::from_secs(90);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const DISCOVERY_STATUS_TIMEOUT: Duration = Duration::from_secs(15);
 const MESSAGE_TIMEOUT: Duration = Duration::from_secs(90);
 const PULL_TIMEOUT: Duration = Duration::from_secs(120);
 const PUSH_TIMEOUT: Duration = Duration::from_secs(120);
@@ -339,6 +340,8 @@ pub struct GitRepositoryEntry {
     pub status: GitStatusResponse,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub custom: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -923,12 +926,16 @@ fn truncate_diff(raw: String) -> (String, bool) {
 }
 
 pub async fn status(path: &Path) -> Result<GitStatusResponse> {
+    status_with_timeout(path, READ_TIMEOUT).await
+}
+
+async fn status_with_timeout(path: &Path, timeout: Duration) -> Result<GitStatusResponse> {
     ensure_repo(path).await?;
     let output = run_git(
         path,
         "git status",
         &["status", "--porcelain=v1", "-z", "-b"],
-        READ_TIMEOUT,
+        timeout,
     )
     .await?;
     if !output.success {
@@ -1154,6 +1161,77 @@ pub async fn discover_repositories(root: &Path) -> Result<GitRepositoriesRespons
     discover_repositories_with_custom(root, &[]).await
 }
 
+fn normalize_repo_rel_path(rel: &Path) -> String {
+    let s = rel.to_string_lossy().replace('\\', "/");
+    let clean = s.trim_start_matches("./").trim_matches('/');
+    if clean.is_empty() || clean == "." {
+        ".".to_string()
+    } else {
+        clean.to_string()
+    }
+}
+
+async fn fallback_branch_info(repo_path: &Path) -> (Option<String>, bool) {
+    let Ok(out) = run_git_ok(
+        repo_path,
+        "git rev-parse",
+        &["rev-parse", "--abbrev-ref", "HEAD"],
+        Duration::from_secs(5),
+    )
+    .await
+    else {
+        return (None, false);
+    };
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        (None, false)
+    } else if trimmed == "HEAD" {
+        (None, true)
+    } else {
+        (Some(trimmed.to_string()), false)
+    }
+}
+
+async fn build_repository_entry(
+    repo_path: &Path,
+    entry_path: String,
+    custom: bool,
+) -> GitRepositoryEntry {
+    match status_with_timeout(repo_path, DISCOVERY_STATUS_TIMEOUT).await {
+        Ok(repo_status) => GitRepositoryEntry {
+            path: entry_path,
+            status: repo_status,
+            custom,
+            status_error: None,
+        },
+        Err(e) => {
+            tracing::warn!(
+                "Failed to get git status for {} {}: {e}",
+                if custom {
+                    "custom repository"
+                } else {
+                    "repository candidate"
+                },
+                repo_path.display()
+            );
+            let (branch, detached) = fallback_branch_info(repo_path).await;
+            GitRepositoryEntry {
+                path: entry_path,
+                status: GitStatusResponse {
+                    is_repo: true,
+                    branch,
+                    detached,
+                    ahead: 0,
+                    behind: 0,
+                    files: Vec::new(),
+                },
+                custom,
+                status_error: Some(e.to_string()),
+            }
+        }
+    }
+}
+
 pub async fn discover_repositories_with_custom(
     root: &Path,
     custom_repos: &[PathBuf],
@@ -1164,7 +1242,10 @@ pub async fn discover_repositories_with_custom(
         });
     }
 
-    let candidates = collect_candidate_roots(root);
+    let root_owned = root.to_path_buf();
+    let candidates = tokio::task::spawn_blocking(move || collect_candidate_roots(&root_owned))
+        .await
+        .unwrap_or_default();
     let mut repositories = Vec::new();
     let root_canonical = root.canonicalize().ok();
     let mut seen_canonical_roots = std::collections::HashSet::new();
@@ -1192,45 +1273,25 @@ pub async fn discover_repositories_with_custom(
             }
         }
 
-        match status(&candidate).await {
-            Ok(repo_status) => {
-                let rel_path = if is_root {
-                    ".".to_string()
-                } else {
-                    let rel = match candidate.strip_prefix(root) {
-                        Ok(p) => p.to_path_buf(),
-                        Err(_) => {
-                            if let (Some(rc), Some(cc)) = (&root_canonical, &candidate_canonical) {
-                                cc.strip_prefix(rc)
-                                    .map(Path::to_path_buf)
-                                    .unwrap_or(candidate.clone())
-                            } else {
-                                candidate.clone()
-                            }
-                        }
-                    };
-                    let s = rel.to_string_lossy().replace('\\', "/");
-                    let clean = s.trim_start_matches("./").trim_matches('/');
-                    if clean.is_empty() || clean == "." {
-                        ".".to_string()
+        let rel_path = if is_root {
+            ".".to_string()
+        } else {
+            let rel = match candidate.strip_prefix(root) {
+                Ok(p) => p.to_path_buf(),
+                Err(_) => {
+                    if let (Some(rc), Some(cc)) = (&root_canonical, &candidate_canonical) {
+                        cc.strip_prefix(rc)
+                            .map(Path::to_path_buf)
+                            .unwrap_or(candidate.clone())
                     } else {
-                        clean.to_string()
+                        candidate.clone()
                     }
-                };
+                }
+            };
+            normalize_repo_rel_path(&rel)
+        };
 
-                repositories.push(GitRepositoryEntry {
-                    path: rel_path,
-                    status: repo_status,
-                    custom: false,
-                });
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "Failed to get git status for repository candidate {}: {e}",
-                    candidate.display()
-                );
-            }
-        }
+        repositories.push(build_repository_entry(&candidate, rel_path, false).await);
     }
 
     for custom_path in custom_repos {
@@ -1248,47 +1309,21 @@ pub async fn discover_repositories_with_custom(
         if is_root && repositories.iter().any(|r| r.path == ".") {
             continue;
         }
-        match status(custom_path).await {
-            Ok(repo_status) => {
-                let entry_path = if is_root {
-                    ".".to_string()
-                } else if let Ok(rel) = custom_path.strip_prefix(root) {
-                    let s = rel.to_string_lossy().replace('\\', "/");
-                    let clean = s.trim_start_matches("./").trim_matches('/');
-                    if clean.is_empty() || clean == "." {
-                        ".".to_string()
-                    } else {
-                        clean.to_string()
-                    }
-                } else if let (Some(rc), Some(cc)) = (&root_canonical, &custom_canonical) {
-                    if let Ok(rel) = cc.strip_prefix(rc) {
-                        let s = rel.to_string_lossy().replace('\\', "/");
-                        let clean = s.trim_start_matches("./").trim_matches('/');
-                        if clean.is_empty() || clean == "." {
-                            ".".to_string()
-                        } else {
-                            clean.to_string()
-                        }
-                    } else {
-                        cc.to_string_lossy().replace('\\', "/")
-                    }
-                } else {
-                    custom_path.to_string_lossy().replace('\\', "/")
-                };
+        let entry_path = if is_root {
+            ".".to_string()
+        } else if let Ok(rel) = custom_path.strip_prefix(root) {
+            normalize_repo_rel_path(rel)
+        } else if let (Some(rc), Some(cc)) = (&root_canonical, &custom_canonical) {
+            if let Ok(rel) = cc.strip_prefix(rc) {
+                normalize_repo_rel_path(rel)
+            } else {
+                cc.to_string_lossy().replace('\\', "/")
+            }
+        } else {
+            custom_path.to_string_lossy().replace('\\', "/")
+        };
 
-                repositories.push(GitRepositoryEntry {
-                    path: entry_path,
-                    status: repo_status,
-                    custom: true,
-                });
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "Failed to get git status for custom repository {}: {e}",
-                    custom_path.display()
-                );
-            }
-        }
+        repositories.push(build_repository_entry(custom_path, entry_path, true).await);
     }
 
     repositories.sort_by(|a, b| {
@@ -3223,6 +3258,22 @@ detached
             .find(|r| r.path != "." && r.path != "nested")
             .unwrap();
         assert!(ext_entry.custom);
+    }
+
+    #[tokio::test]
+    async fn discover_repositories_preserves_repo_when_status_fails() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        init_repo(root);
+        run_plain_git(root, &["commit", "--allow-empty", "-m", "init"]);
+        fs::write(root.join(".git/index"), b"corrupt-index").unwrap();
+
+        let response = discover_repositories(root).await.unwrap();
+        assert_eq!(response.repositories.len(), 1);
+        let entry = &response.repositories[0];
+        assert_eq!(entry.path, ".");
+        assert!(entry.status.is_repo);
+        assert!(entry.status_error.is_some());
     }
 
     #[tokio::test]

@@ -9,6 +9,54 @@ export type GitNotice =
   | { kind: 'commit'; sha: string; subject: string }
   | { kind: 'feedback'; message: string }
 
+export type GitError = { kind: 'raw'; message: string } | { kind: 'fallback'; key: string }
+
+export function toGitError(cause: unknown, fallbackKey: string): GitError {
+  if (cause instanceof Error && cause.message.trim()) {
+    return { kind: 'raw', message: cause.message }
+  }
+  if (typeof cause === 'string' && cause.trim()) {
+    return { kind: 'raw', message: cause }
+  }
+  return { kind: 'fallback', key: fallbackKey }
+}
+
+function isNotARepoError(cause: unknown): boolean {
+  const msg = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : ''
+  return /not a git repository/i.test(msg)
+}
+
+export function resolveGitLoadError(params: {
+  activeStatus: GitStatusResponse | null
+  repositories: GitRepositoryEntry[]
+  targetRepo: string
+  statusError: unknown
+  reposError: unknown
+  logError?: unknown
+}): GitError | null {
+  const { activeStatus, repositories, targetRepo, statusError, reposError, logError } = params
+  const matchedRepo = repositories.find(r => r.path === targetRepo)
+  if (matchedRepo?.statusError) {
+    return toGitError(matchedRepo.statusError, 'git.page.loadFailed')
+  }
+  if (!activeStatus && repositories.length === 0) {
+    if (reposError) {
+      return toGitError(reposError, 'git.page.loadFailed')
+    }
+    if (statusError && !isNotARepoError(statusError)) {
+      return toGitError(statusError, 'git.page.loadFailed')
+    }
+    if (logError && !isNotARepoError(logError)) {
+      return toGitError(logError, 'git.page.loadFailed')
+    }
+    return { kind: 'fallback', key: 'git.page.noRepositories' }
+  }
+  if (!activeStatus && statusError) {
+    return toGitError(statusError, 'git.page.loadFailed')
+  }
+  return null
+}
+
 export function buildRepositoryActionRequest(
   path: string,
   action: GitRepositoryActionType,
