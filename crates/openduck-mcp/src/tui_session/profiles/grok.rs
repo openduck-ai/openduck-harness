@@ -361,3 +361,42 @@ pub fn read_grok_quota_info() -> Option<GrokQuotaInfo> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_screen_ignores_wrapped_response_starting_with_working() {
+        let profile = GrokTuiProfile;
+        let screen = r#"
+     ◆ Thought for 18.5s
+
+     {"reply":"Drafted a short task.","draft":{"id":"project-status-check","prompt":"Check the status of the project and report what is
+     working, what is failing, and what needs attention. Do not modify the
+     repository.","subtasks":[]}}
+
+     Worked for 22s
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                        │
+  ╰────────────────────────────────────────── Grok 4.7 (high) · always-approve ─╯
+
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                [unified]
+"#;
+        assert_eq!(profile.classify_screen(screen), TuiPaneState::IdlePrompt);
+    }
+
+    #[test]
+    fn classify_screen_detects_active_grok_working_status() {
+        let profile = GrokTuiProfile;
+        let screen = r#"
+  ⠋ Thinking...
+  esc to interrupt
+"#;
+        assert!(matches!(
+            profile.classify_screen(screen),
+            TuiPaneState::Working { .. }
+        ));
+    }
+}

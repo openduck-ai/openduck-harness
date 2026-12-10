@@ -617,15 +617,24 @@ pub(crate) fn detect_common_working_status(bottom_lines: &[&str]) -> Option<Stri
         if is_spinner_activity_line(trimmed) {
             return Some(trimmed.to_string());
         }
-        if lower.starts_with("running ")
-            || lower.starts_with("thinking")
-            || lower.starts_with("working")
-            || lower.starts_with("generating")
-        {
+        if is_working_status_phrase(&lower) {
             return Some(trimmed.to_string());
         }
     }
     None
+}
+
+fn is_working_status_phrase(lower: &str) -> bool {
+    const PREFIXES: [&str; 4] = ["running", "thinking", "working", "generating"];
+    PREFIXES.iter().any(|prefix| {
+        let Some(rest) = lower.strip_prefix(prefix) else {
+            return false;
+        };
+        if rest.is_empty() || rest.starts_with("...") || rest.starts_with('…') {
+            return true;
+        }
+        rest.starts_with(' ') && (lower.ends_with("...") || lower.ends_with('…'))
+    })
 }
 
 pub(crate) fn detect_composer_idle_prompt(bottom_lines: &[&str]) -> bool {
