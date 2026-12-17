@@ -32,14 +32,15 @@ CLI 可执行文件为 `openduck`（旧版别名 `goose` 和 `duck` 仍可使用
 
 ### 🧪 1. Agent Harness 与评测运行时
 - **解耦的智能体策略**：模块化的 `AgentPolicy` trait 将智能体决策逻辑（ReAct、状态机、外部适配器）与执行运行时清晰解耦。
-- **可插拔沙箱（`SandboxDriver`）**：支持在主机隔离环境（`LocalSandbox`、带未跟踪配置符号链接、共享 `CARGO_TARGET_DIR` 及可选自动提交的独立 Git 分支 `WorktreeSandbox`，或 Docker/OCI `ContainerSandbox`）中运行任务，并提供工作区快照、检查点与回滚能力。
+- **可插拔沙箱（`SandboxDriver`）**：支持在主机隔离环境（`LocalSandbox`、带未跟踪配置符号链接、共享 `CARGO_TARGET_DIR` 及可选自动提交的独立 Git 分支 `WorktreeSandbox`，或 Docker/OCI `ContainerSandbox`）中运行任务，并提供工作区快照、检查点与回滚能力，且每次 `harness run` 与 `replay` 结束后都会保证执行沙箱清理。
 - **按项目 FIFO 任务串行化**：每个项目将任务执行入队到专属 FIFO 队列中串行执行，避免对同一 Git 工作副本产生并发修改冲突，同时支持不同项目之间的并行执行。排队中的任务会在 Web Hub 中实时汇报状态。
 - **自动任务 Git 提交与变更锁**：任务完成后自动暂存并提交工作区变更，支持可配置的提交信息格式、项目级设置与 UI 开关。通过进程内仓库写锁（`with_repo_write_lock`）保护并发安全，并在进程异常中断时自动恢复残留的 `index.lock`。
 - **可插拔 Harness 工具扩展（`HarnessToolExtension`）**：直接为 `AgentHarness` 扩展自定义工具集——包括 `TuiAgentHarnessExtension`（`tui_agent_start`、`tui_agent_prompt`、`tui_agent_read`、`tui_agent_keys`、`tui_agent_stop`、`tui_agent_list`），使 harness 任务能够将工作委派给持久化的交互式编程智能体，支持基于等待的屏幕轮询（`wait_secs`）、未变化屏幕抑制、`stallHint` 检测及有界非阻塞提示词提交；以及用于与工作区任务交互的 `ProjectTasksExtension`。
-- **AI 辅助任务起草与内联自动保存创建器**：起草结构化任务规范和按依赖排序的子任务计划，附带验收标准、`ExpectedOutputVerifier` 校验、动态 `max_turns` 同步，以及支持按项目本地持久化草稿的内联自动保存任务创建器。
+- **AI 辅助任务起草（模型或 TUI 智能体）与内联自动保存创建器**：起草结构化任务规范和按依赖排序的子任务计划，附带验收标准、`ExpectedOutputVerifier` 校验与动态 `max_turns` 同步。可通过 `TaskDraftDrafter` 选择默认 harness 模型或 TUI CLI 智能体（`codex`、`grok`、`agy`、`claude`）作为起草者——支持 TUI 会话创建/复用、健壮的输出解析（ANSI 清理、边框剔除、换行包裹 JSON 修复），以及带待处理状态和内联拆分子任务操作的聊天式草稿打磨面板；并提供支持按项目本地持久化草稿的内联自动保存任务创建器。
 - **评测与基准测试套件（`openduck harness eval`）**：运行批量基准测试套件（JSONL 数据集、YAML Recipe、SWE-bench 风格任务），支持并行执行、指标评分（通过/失败、轮数、延迟、Token 成本）及轨迹导出。
 - **确定性录制与回放（`openduck harness replay`）**：将智能体 LLM 补全与 MCP 工具交互录制为 VCR 风格的 Cassette 文件，用于零成本、可复现的回归测试与离线调试。
 - **任务续跑与子任务恢复**：直接从任务历史和回放 Cassette 恢复、重跑或分支后续执行，保留上下文、子任务结果追踪、失败原因处理以及轨迹日志中的实时状态标签。
+- **持久化历史索引与快速摘要解析**：持久化到磁盘的 `PersistedHistoryIndex`（基于 mtime/大小的过期检测、临时文件原子更新、按目录扫描锁），结合 `parse_history_summary_fast` 头/尾字节窗口解析并剔除 `trajectory` 字段——即使持久化运行文件高达数百 MB，任务历史扫描依然保持快速。
 - **增强型上下文压缩、事实延续与防停滞机制**：压缩后的摘要、通知和重复警告会直接转发至 Provider 上下文（`[HARNESS CONTEXT]`）。`ExtractedContextFacts` 会在多次压缩之间累积并去重已探索的文件、工具观测结果、错误与顾问发现。默认消息预算扩展至 300 条消息，同时完整保留工具调用配对与可见助手文本。`RepetitiveCallDetector` 在出现重复工具调用循环时注入非阻塞警告（在发生变更时重置），并辅以每 15 轮一次的未变更笔记提醒。
 - **Provider 遥测、自适应路由与轮次内切换**：追踪 harness 任务执行过程中的 Token 消耗（prompt/completion/cached）、请求延迟、首字延迟（TTFT）、网络阶段耗时、请求量及估算成本，并由具备自动自适应故障转移能力的 **Provider 熔断器（Circuit Breaker）** 提供保障。`adaptive` Provider（`auto`、`regular`、`economy` 模式）可根据非高峰时段与观测到的首字延迟在常规模型与经济模型之间自动路由并定期探测；`AgentRoutingHandle` 支持在传统循环和 `OPENDUCK_STATE_MACHINE=1` 路径下实现实时轮次内模型与 Provider 切换（于下一次推理请求生效）。每次调用的 `routing_tier` 与解析后的模型（`last_actual_candidate`）会通过 `ProviderUsage` 传递至 `TaskProviderStats` 和 `EvaluationReport`（`by_model` 按 `adaptive_tier` 键入）。
 - **成本与质量回执（Receipt）及定价注册表**：为每次完成的 harness 运行自动生成 `CostQualityReceipt` 结算报告——汇总按模型统计的 Token 用量（包含 Codex、Grok 与 Agy 的 `tui_agent` 会话日志）、按角色归因的成本（`scheduler`、`design`、`coding`、`review`）、相对单一旗舰基线（`gpt-5-pro`）的节省额、自适应经济层级节省额、测试通过率、变更文件/Diff 统计、提交次数及执行耗时。当 Provider 用量未上报费用时，`public_prices` 会从规范定价注册表与 7 天缓存的 LiteLLM 公开价格表解析费率（可通过 `OPENDUCK_SKIP_PUBLIC_PRICE_LOOKUP` 禁用网络刷新）。支持在实时运行结束时输出终端回执卡片，并提供 `openduck harness backfill-receipts` 命令为历史运行记录补齐回执。
@@ -48,7 +49,7 @@ CLI 可执行文件为 `openduck`（旧版别名 `goose` 和 `duck` 仍可使用
 
 ### 🚀 2. 企业级智能体系统与多项目工作区
 - **项目仪表盘**：注册并管理多个软件项目，支持自动目录绑定、元数据标签与洞察摘要。
-- **多仓库可视化 Git 管理**：内置 Git 控制模块，提供交互式提交图谱、分支与标签提示、文件差异查看器、Worktree 管理、状态检查、串行化变更锁以及自动提交信息生成。可自动发现项目根目录下的嵌套 Git 仓库、`.gitmodules` 子模块（包括符号链接 Worktree 内的嵌套子模块）、符号链接仓库和 Worktree，并支持将项目级自定义注册仓库合并至发现结果中——提供仓库切换器、按仓库作用域划分的 Git 接口（通过 `repo` / `repo_path` 指定状态、差异、日志、暂存与提交）、上游领先/落后计数以及受进程内写锁（`with_repo_write_lock`）保护的远程同步操作（pull、commit、push）。
+- **多仓库可视化 Git 管理**：内置 Git 控制模块，提供交互式提交图谱、分支与标签提示、文件差异查看器、Worktree 管理、状态检查、串行化变更锁以及自动提交信息生成。可自动发现项目根目录下的嵌套 Git 仓库、`.gitmodules` 子模块（包括符号链接 Worktree 内的嵌套子模块）、符号链接仓库和 Worktree，并支持将项目级自定义注册仓库合并至发现结果中——提供仓库切换器、按仓库作用域划分的 Git 接口（通过 `repo` / `repo_path` 指定状态、差异、日志、暂存与提交）、上游领先/落后计数以及受进程内写锁（`with_repo_write_lock`）保护的远程同步操作（pull、commit、push）。Git 操作提供实时加载指示（旋转图标、进行中标签、live-region 状态横幅）；仓库发现具备容错能力：`git status` 失败的仓库会以仅分支信息加 `status_error` 标记的形式保留，而不会悄然消失。
 - **统一 TUI 智能体管理与配额池**：集中式控制平面与 Web Hub 仪表盘（`/tui-agents`），用于管理智能体配置（`agy`、`claude`、`codex`、`grok`、`custom`）、账号凭据、共享配额池、会话运行绑定及操作审计历史。
 - **模型级配额监控、准入控制与 `/quota` 斜杠命令**：跨智能体配置（Grok、Claude、Codex、Agy）的实时配额耗尽与限流检测——包括针对 Agy（`fetchAvailableModels`）和 Codex（会话 JSONL `rate_limits`）的原生配额读取器。按智能体、模型和账号持久化并查询配额快照；在 TUI 启动和发送提示词时执行 fail-open 配额准入检查（仅在存在已知未来重置时间的新鲜耗尽快照时拦截）；支持 Agy 按模型在已发现目录中的启动回退；并提供 `/quota` 和 `/usage` 斜杠命令用于实时查看、刷新、手动重置与暂停。
 - **动态 CLI 模型发现与混合选择器**：通过解析 `discovery_command` / `cli_discovery_command` 标准输出动态提取运行时 CLI 模型（Codex、AGY、Grok、Claude），并内置回退目录（Gemini 4 Argon / 3.8、Claude 3.7 / 3.5、GPT-4.5 / o3、Grok 3）、双模式选择器（模糊搜索目录选择 vs. 自定义模型输入）以及通过 REST 与 Web Hub 进行的动态目录刷新。
@@ -63,18 +64,20 @@ CLI 可执行文件为 `openduck`（旧版别名 `goose` 和 `duck` 仍可使用
 - **进程内 Cron 调度器**：调度周期性 Recipe、健康检查、仓库抓取或基准评测运行。
 - **任务并发锁**：防止同一调度任务重叠执行，并提供自动状态追踪（`running`、`completed`、`failed`、`skipped`）。
 - **无头 Recipe 自动化**：无人值守执行多步骤结构化 Recipe，并完整持久化会话记录。
+- **自定义 Cron 表达式与调度暂停**：任务调度支持预设类型（每小时、每天、工作日、每周），以及保留任意原始 Cron 表达式的 `custom` 类型，并支持按任务暂停调度（`schedulePaused`）而无需删除调度配置。
 
 ### 📬 4. 通知与报告系统
 - **SMTP 邮件通知**：在任务完成、执行失败或定时报告生成时自动发送告警邮件。
 - **可配置任务报告与 PDF 导出**：包含任务状态、耗时、Diff 与校验指标的 HTML/Markdown 格式邮件摘要，以及支持完整 CJK 字符集的任务轨迹与结论独立 PDF 导出。
 
 ### 🔌 5. 广泛的模型上下文与协议生态
-- **15+ LLM Provider 与推理模型**：支持 Anthropic、OpenAI、Google Gemini（含思考签名提取）、Ollama（本地模型）、OpenRouter、Azure Foundry、AWS Bedrock、Databricks、Snowflake 以及 Qwen（支持 Qwen 3.8 Flash、QwQ 及思考变体的推理强度映射）。
+- **15+ LLM Provider 与推理模型**：支持 Anthropic、OpenAI、Google Gemini（含思考签名提取）、Ollama（本地模型）、OpenRouter、Azure Foundry、AWS Bedrock、Databricks、Snowflake、阿里云百炼（`aliyun`，OpenAI 兼容并支持 `max_tokens` 重映射）、DashScope Token 套餐（`dashscope`，Anthropic 兼容，支持 Bearer 鉴权与 `adaptive` 思考载荷映射）以及 Qwen（支持 Qwen 3.8 Flash、QwQ 及思考变体的推理强度映射）。
+- **模型折扣与可更新模型目录**：`ModelDiscount` 折扣元数据可通过可更新的 `model_catalog_url` 来源（HTTP(S) URL 或本地 JSON 文件）加载，贯通声明式 Provider 配置、`ProviderInventoryService`（SQLite 持久化并按生效时间窗口过滤）、ACP/SDK DTO 及 Web Hub 模型选择器标签——在选择模型时即可看到限时折扣信息。
 - **解耦的 Provider/模型选择与自适应路由**：独立于 Provider 定义的角色模型解析（`active_model`、`secondary_provider_model`），支持通过优先级层级让主角色和辅助角色共享同一 Provider 但使用各自独立的模型（V2 配置 API `selectionVersion: 2`）。`adaptive` Provider（`auto`、`regular`、`economy` 模式）利用非高峰时段、观测到的 TTFT 延迟与定期探测在常规和经济模型之间路由；`AgentRoutingHandle` 支持在下一次推理请求时实时完成轮次内切换。
-- **配额感知 Provider 路由（`quota_router`）**：通过 `QuotaRouterProvider` 与 `QuotaRoutingPolicy` 在配额受限的主 Provider（如 Volcengine Ark）和受速率限制的备用 Provider（如 NVIDIA NIM）之间平滑分流。热路径直接读取内存中的 `QuotaStateStore` 实现零网络 I/O，结合四段式平滑加权轮询（Smooth WRR）、时间窗口消耗速率预测（pacing）、任务重要性分级（`Auxiliary` vs. `MainLoop`）、持久化到磁盘的滑动窗口 `LocalRateLimiter`、429 冷却与首字前（pre-first-token）回退，以及基于内置探针（`ArkQuotaProbe`、`RateLimitProbe`）和可扩展 JSON-over-stdio `CommandQuotaProbe` 插件的后台 `QuotaMonitorService` 轮询。
+- **配额感知 Provider 路由（`quota_router`）**：通过 `QuotaRouterProvider` 与 `QuotaRoutingPolicy` 在配额受限的主 Provider（如 Volcengine Ark）和受速率限制的备用 Provider（如 NVIDIA NIM）之间平滑分流。热路径直接读取内存中的 `QuotaStateStore` 实现零网络 I/O，结合四段式平滑加权轮询（Smooth WRR）、时间窗口消耗速率预测（pacing）、任务重要性分级（`ReadOnly`、`Auxiliary`、`MainLoop`）——仅含只读工具的请求在可配置压力下分流至备用 Provider（`QUOTA_ROUTER_READONLY_OFFLOAD_PRESSURE`，另有 `QUOTA_ROUTER_AUXILIARY_OFFLOAD_PRESSURE`），复杂主循环请求则粘性保持在主 Provider（`QUOTA_ROUTER_MAIN_LOOP_BOOST`）以避免轨迹中途切换模型，harness 侧通过 `SubtaskSpec.read_only` 将探索类子任务限定为只读工具——以及持久化到磁盘的滑动窗口 `LocalRateLimiter`、429 冷却与首字前（pre-first-token）回退，以及基于内置探针（`ArkQuotaProbe`、`RateLimitProbe`）和可扩展 JSON-over-stdio `CommandQuotaProbe` 插件的后台 `QuotaMonitorService` 轮询。
 - **全局出站 HTTP 与 SOCKS 代理支持**：通过声明式配置文件（`config.yaml`）、环境变量（`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`）或 Web Hub UI 配置 HTTP 或 SOCKS5 代理以连接 Provider 与 MCP 服务器，内置凭据脱敏、网络健康监控与端点可达性诊断。
 - **模型上下文协议（MCP）**：原生支持 70+ 社区 MCP 扩展及以下内置扩展：
-  - `tui_agent` / `tui_session`：持久化交互式编程智能体 TUI 与 tmux 驱动（`agy`、`grok`、`codex`、`claude`、`custom`），支持括号粘贴（bracketed paste）、空闲提示符检测（含带边框与无边框输入框）、旋转指示器与盲文字符画区分、交互式弹窗/按键应答、基于等待的 `tui_agent_read`（`wait_secs`、未变化屏幕抑制、`stallHint`）、带忙碌会话拒绝的 10 秒有界提示词提交、无损旁路转录关联、人工实时接入、动态 CLI 模型发现、模型级配额追踪与准入控制，以及原生 `AgentHarness` 工具集成。
+  - `tui_agent` / `tui_session`：持久化交互式编程智能体 TUI 与 tmux 驱动（`agy`、`grok`、`codex`、`claude`、`custom`），支持括号粘贴（bracketed paste）、空闲提示符检测（含带边框与无边框输入框）、基于屏幕稳定性的提示词就绪判定（后续提示不再停滞）、旋转指示器与盲文字符画区分（工作状态检测严格要求尾部省略号）、交互式弹窗/按键应答、基于等待的 `tui_agent_read`（`wait_secs`、未变化屏幕抑制、`stallHint`）、带忙碌会话拒绝的 10 秒有界提示词提交、无损旁路转录关联、人工实时接入、动态 CLI 模型发现、模型级配额追踪与准入控制，以及原生 `AgentHarness` 工具集成。
   - `agy`：用于委派子智能体任务执行的 Antigravity CLI 集成。
   - `developer`：本地 Shell 命令执行、文件读取与编辑。
   - `computercontroller`：无头浏览器抓取与自动化网页交互。
@@ -87,11 +90,12 @@ CLI 可执行文件为 `openduck`（旧版别名 `goose` 和 `duck` 仍可使用
   - **完整国际化（i18n）**：支持英文与中文（EN / ZH）语言及实时语言切换器。
   - **任务与运行中任务页面（`/running-tasks`）**：统一展示活跃的 harness 作业与历史任务运行记录，支持状态筛选、分页、实时阶段、当前工具调用、截断参数、耗时计时器、取消控制、内联轨迹/日志检查，以及直达项目对话和日志的跳转。
   - **TUI 智能体页面（`/tui-agents`）**：统一管理智能体配置、账号绑定、配额池、活跃会话与审计历史，配备动态 CLI 模型发现、双模式模型选择器（模糊搜索目录与自定义模型自由输入）以及带可用性/停滞提示和手动重置控制的模型级配额状态徽章。
-  - **内联自动保存任务创建器**：按项目划分的可折叠自动保存草稿编辑器，支持本地草稿持久化与丢弃控制。
+  - **内联自动保存任务创建器与 TUI 草稿对话**：按项目划分的可折叠自动保存草稿编辑器，支持本地草稿持久化、丢弃控制、带会话生命周期清理的 TUI 智能体起草者选择器、带内联拆分子任务操作的聊天式草稿打磨，以及支持自定义 Cron 表达式与调度暂停的可复用调度字段组件。
+  - **节省额优先的分享卡片与统计分享**：重新设计的 1080×1350 社交分享卡片以单一旗舰模型节省额为主标题，附最多三条佐证（经济路由、常规路由、从轨迹步骤提取并带回执回退的 TUI Token 用量），分享操作仅在存在有效节省额时启用；Provider 统计面板亦支持一键复制 Markdown 与导出分享卡片。
   - **PDF 轨迹与结论导出**：将完整执行轨迹与结论导出为带样式的 PDF 进行下载、打印或预览，支持 CJK 字体（STSong-Light）。
   - **深层链接与历史导航**：任务历史、智能体日志、文件预览、分栏状态与 URL 查询参数同步，并支持直接通过 URL Hash 深层链接跳转至指定的服务端设置分组（如 `#settings-quota-router`）。
-  - **设置分组导航、自适应与配额感知路由**：服务端设置中带平滑滚动追踪和 Hash 深层链接的本地化侧边栏导航，包含自适应路由（`auto`/`regular`/`economy` 模式、非高峰时段）、配额感知 Provider 路由（`quota_router` 主/备后端、压力阈值、RPM 限制与探针配置）、模型选择器中的实时路由标签，以及顶栏 **Quota Router 状态指示器与详情浮层**（展示经 `primary_actual_id` 解析的主 Provider 剩余配额、流量权重、配额窗口与重置时间、备用 Provider 软/硬 RPM 阈值、按需刷新，以及一键直达 `#settings-quota-router` 设置）。
-  - **多仓库 Git 与项目工作区**：自动发现项目目录中的嵌套 Git 仓库、`.gitmodules` 子模块（含符号链接 Worktree 内的嵌套子模块）、符号链接仓库和 Worktree，支持项目级自定义仓库注册、仓库选择下拉框、按仓库作用域划分的状态/差异/暂存/提交工作流、上游领先/落后提交计数、工具栏与行级远程操作（pull、push 及子仓库提交，含冲突保护）、提交图谱与提交信息生成器。
+  - **设置分组导航、自适应与配额感知路由**：服务端设置中带平滑滚动追踪和 Hash 深层链接的本地化侧边栏导航，包含自适应路由（`auto`/`regular`/`economy` 模式、非高峰时段）、配额感知 Provider 路由（`quota_router` 主/备后端、压力阈值、只读/辅助请求分流压力与主循环粘性增强控制、RPM 限制与探针配置）、模型选择器中的实时路由标签，以及顶栏 **Quota Router 状态指示器与详情浮层**（展示经 `primary_actual_id` 解析的主 Provider 剩余配额、流量权重、配额窗口与重置时间、备用 Provider 软/硬 RPM 阈值、按需刷新，以及一键直达 `#settings-quota-router` 设置）。
+  - **多仓库 Git 与项目工作区**：自动发现项目目录中的嵌套 Git 仓库、`.gitmodules` 子模块（含符号链接 Worktree 内的嵌套子模块）、符号链接仓库和 Worktree，支持项目级自定义仓库注册、仓库选择下拉框、按仓库作用域划分的状态/差异/暂存/提交工作流、上游领先/落后提交计数、工具栏与行级远程操作（pull、push 及子仓库提交，含冲突保护）、Git 操作实时加载指示、`git status` 失败时以 `status_error` 徽章保留仓库的容错发现机制、提交图谱与提交信息生成器。
 - **OpenDuck Desktop（`ui/desktop`）**：面向 macOS、Windows 和 Linux 的原生 Electron 桌面应用。
 - **OpenDuck Mobile PWA（`ui/mobile`）**：随时随地操控智能体并审批权限的移动端 Web 客户端。
 - **跨语言 SDK**：为 TypeScript（`@openduck/sdk`）、Python、Rust、JVM/Kotlin（`io.github.aaif-goose:gdk`）和 Swift 提供一等客户端库。
@@ -325,15 +329,15 @@ openduck schedule run-now --id <JOB_ID>
 Web Hub 是一个连接到 `openduck serve` 的企业级智能体管理控制台：
 - **完整国际化（i18n）**：原生支持英文与中文（EN / ZH）及持久化语言切换器。
 - **项目工作区**：注册、切换并检查多个软件仓库。
-- **多仓库 Git 与 Worktree 可视化工具**：自动发现项目目录中的嵌套 Git 仓库、`.gitmodules` 子模块（含符号链接 Worktree 内的嵌套子模块）、符号链接仓库和 Worktree，支持项目级自定义仓库注册；提供仓库切换下拉框、按仓库作用域划分的状态/差异/暂存/提交工作流、上游领先/落后提交计数、针对所选仓库的工具栏拉取/推送以及受冲突保护与写锁同步保护的统一行操作（pull、push 与子仓库提交）、交互式提交日志、分支头、标签和自动提交信息生成。
-- **Harness 任务运行器、AI 起草与续跑**：支持本地草稿持久化的内联自动保存任务创建器、带同步 `max_turns` 预算的按依赖排序子任务、带可选自动提交的隔离 Git Worktree、历史运行的后续追问以及 Cassette 回放。
+- **多仓库 Git 与 Worktree 可视化工具**：自动发现项目目录中的嵌套 Git 仓库、`.gitmodules` 子模块（含符号链接 Worktree 内的嵌套子模块）、符号链接仓库和 Worktree，支持项目级自定义仓库注册；提供仓库切换下拉框、按仓库作用域划分的状态/差异/暂存/提交工作流、上游领先/落后提交计数、针对所选仓库的工具栏拉取/推送以及受冲突保护与写锁同步保护的统一行操作（pull、push 与子仓库提交）、进行中 Git 操作的实时旋转图标与进行中标签、`git status` 失败时以 `status_error` 标记保留仓库的容错发现机制、交互式提交日志、分支头、标签和自动提交信息生成。
+- **Harness 任务运行器、AI 起草与续跑**：支持本地草稿持久化的内联自动保存任务创建器，可通过起草者选择器使用 harness 模型或 TUI CLI 智能体（`codex`、`grok`、`agy`、`claude`）起草，并以聊天式交互打磨草稿与内联拆分子任务；支持带同步 `max_turns` 预算的按依赖排序子任务、自定义 Cron 调度类型与暂停、带可选自动提交的隔离 Git Worktree、历史运行的后续追问以及 Cassette 回放。
 - **统一运行中与历史任务页面（`/running-tasks`）**：跨项目统一展示活跃 harness 作业与历史任务运行的实时监控页面，支持状态筛选、分页、当前执行阶段、活跃工具调用、截断参数、耗时计时器、取消控制、内联轨迹/日志检查以及直达项目对话和日志的跳转。
 - **统一 TUI 智能体控制台（`/tui-agents`）**：管理编程智能体配置（`agy`、`claude`、`codex`、`grok`、`custom`）、账号凭据绑定、配额池、活跃会话及操作审计历史。包含动态 CLI 模型发现（“Discover Models from CLI”）、双模式模型选择器（模糊搜索目录选择 vs. 自定义模型自由输入）以及带可用性/停滞提示和手动重置控制的模型级配额状态徽章。
 - **交互式项目终端与 TUI 会话**：启动、监控并接入基于 `tmux` 的持久化编程智能体会话，通过模糊搜索动态切换活跃模型。
-- **Provider 统计与网络耗时面板**：实时监控跨 Provider、模型和自适应路由层级（`adaptive_tier` 徽章）的 Token 消耗、延迟、TTFT、网络阶段耗时、请求量与成本。
-- **分页轨迹与编程智能体转录视图**：服务端分页轨迹查看器（`TaskTrajectoryViewer`）与 `AgentLogTranscript`，支持可配置分页大小、可折叠的推理/思考块、自适应路由层级徽章、解析后的 TUI 会话状态卡片、实时状态指示器，以及内置的 `ReceiptBanner` / `ReceiptDashboard` 结算面板，展示成本、旗舰/经济层级节省额、角色成本分布与质量指标，并支持一键复制 Markdown 与导出可分享的回执卡片。
+- **Provider 统计与网络耗时面板**：实时监控跨 Provider、模型和自适应路由层级（`adaptive_tier` 徽章）的 Token 消耗、延迟、TTFT、网络阶段耗时、请求量与成本，并支持一键复制 Markdown 与导出可分享的统计卡片。
+- **分页轨迹与编程智能体转录视图**：服务端分页轨迹查看器（`TaskTrajectoryViewer`）与 `AgentLogTranscript`，支持可配置分页大小、可折叠的推理/思考块、自适应路由层级徽章、解析后的 TUI 会话状态卡片、实时状态指示器，以及内置的 `ReceiptBanner` / `ReceiptDashboard` 结算面板，展示成本、旗舰/经济层级节省额、角色成本分布与质量指标，并支持一键复制 Markdown 与导出以节省额为主标题的 1080×1350 分享卡片（附经济路由、常规路由与 TUI Token 佐证行）。
 - **PDF 轨迹与结论导出**：将完整执行轨迹、成本与质量回执及结论卡片导出为支持 STSong-Light UTF-16BE CJK 字体的 PDF，用于直接下载、打印或预览。
-- **浏览器内配置、配额状态与网络诊断**：直接在浏览器中查看并编辑 OpenDuck 设置、解耦的 Provider/角色模型、自适应模型路由（`auto`/`regular`/`economy` 模式与非高峰时段）、配额感知路由（`quota_router`）及代理配置（`ServerSettings` 与 `NetworkStatusPanel`），提供本地化分组导航、活跃环境变量覆盖指示器、实时连通性诊断，以及顶栏 Quota Router 状态指示器与交互式详情浮层（显示解析后的主 Provider、配额窗口、流量分配权重、备用 RPM 阈值、按需刷新及直达 `#settings-quota-router` 快捷跳转）。
+- **浏览器内配置、配额状态与网络诊断**：直接在浏览器中查看并编辑 OpenDuck 设置、解耦的 Provider/角色模型、自适应模型路由（`auto`/`regular`/`economy` 模式与非高峰时段）、配额感知路由（`quota_router`，含只读/辅助请求分流压力与主循环粘性增强控制）及代理配置（`ServerSettings` 与 `NetworkStatusPanel`），提供本地化分组导航、活跃环境变量覆盖指示器、实时连通性诊断，以及顶栏 Quota Router 状态指示器与交互式详情浮层（显示解析后的主 Provider、配额窗口、流量分配权重、备用 RPM 阈值、按需刷新及直达 `#settings-quota-router` 快捷跳转）。
 - **URL 导航与深层链接**：状态与 URL 查询参数（`page`、`project`、`tab`、`split`）及设置分组 Hash（如 `#settings-quota-router`）保持同步，完整支持任务历史、智能体日志、文件预览与服务端设置分组的浏览器历史导航。
 - **对话与会话管理器**：流式接收带工具审批的实时 ACP 响应、项目任务对话抽屉以及动态 Provider/模型切换。
 - **定时调度与邮件告警**：配置自动化 Cron 作业与 SMTP 通知收件人。
@@ -412,6 +416,9 @@ OpenDuck 遵循标准 XDG 目录规范存储配置：
 | `OPENDUCK_PATH_ROOT` | 覆盖所有 XDG 配置与数据路径的绝对根目录 |
 | `OPENDUCK_LOG_LEVEL` | Tracing 日志级别（`info`、`debug`、`trace`） |
 | `OPENDUCK_SKIP_PUBLIC_PRICE_LOOKUP` | 设置后在生成回执结算时跳过刷新公开 LiteLLM 价格缓存 |
+| `QUOTA_ROUTER_READONLY_OFFLOAD_PRESSURE` | 将只读工具请求分流至备用 Provider 的主 Provider 压力阈值（0–1，默认 `0.00`） |
+| `QUOTA_ROUTER_AUXILIARY_OFFLOAD_PRESSURE` | 将辅助层级请求分流至备用 Provider 的主 Provider 压力阈值（0–1） |
+| `QUOTA_ROUTER_MAIN_LOOP_BOOST` | 主 Provider 粘性权重增强，使复杂主循环请求在主 Provider 耗尽前保持不切换 |
 | `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` | 用于路由 Provider 与 MCP 网络请求的标准 HTTP/SOCKS 代理 URL |
 
 _注：所有 `GOOSE_*` 环境变量与配置路径均保留作为向后兼容别名。_
