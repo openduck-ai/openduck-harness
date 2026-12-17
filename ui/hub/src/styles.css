@@ -10622,6 +10622,28 @@ textarea {
   margin: 0;
 }
 
+.git-loading-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.4rem 0.7rem;
+  border-radius: var(--radius-md);
+  background: var(--accent-sky-tint);
+  border: 1px solid var(--accent-sky-border);
+  color: var(--accent-sky);
+  font-size: 0.85rem;
+  width: fit-content;
+}
+
+.git-inline-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.5rem 0;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}
+
 .git-body {
   display: grid;
   grid-template-columns: minmax(280px, 0.95fr) minmax(320px, 1.15fr);

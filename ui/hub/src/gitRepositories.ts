@@ -165,3 +165,39 @@ export function renderGitNotice(
   }
   return t('git.page.committedSuccessfully')
 }
+
+export type PendingGitMutation = 'stage' | 'unstage' | 'discard' | 'commit' | 'removeRepo'
+
+export interface GitPendingState {
+  pendingRepoAction: { path: string; action: GitRepositoryActionType } | null
+  pendingMutation: PendingGitMutation | null
+  generating: boolean
+  addingRepo: boolean
+  loading: boolean
+}
+
+export function formatGitPendingLabel(
+  state: GitPendingState,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string | null {
+  if (state.pendingRepoAction) {
+    const { path, action } = state.pendingRepoAction
+    const isRoot = path === '.'
+    if (action === 'pull') {
+      return isRoot ? t('git.page.pulling') : t('git.page.repoPulling', { path })
+    }
+    if (action === 'push') {
+      return isRoot ? t('git.page.pushing') : t('git.page.repoPushing', { path })
+    }
+    return isRoot ? t('git.page.committing') : t('git.page.repoCommitting', { path })
+  }
+  if (state.pendingMutation === 'stage') return t('git.page.staging')
+  if (state.pendingMutation === 'unstage') return t('git.page.unstaging')
+  if (state.pendingMutation === 'discard') return t('git.page.discarding')
+  if (state.pendingMutation === 'commit') return t('git.page.committing')
+  if (state.pendingMutation === 'removeRepo') return t('git.page.removingRepo')
+  if (state.generating) return t('git.page.generating')
+  if (state.addingRepo) return t('git.page.addingRepo')
+  if (state.loading) return t('git.page.loadingStatus')
+  return null
+}

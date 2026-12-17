@@ -10,6 +10,7 @@ import type {
 import {
   executeComposerCommit,
   executeRowAction,
+  formatGitPendingLabel,
   formatRepoActionSuccess,
   renderGitNotice,
   resolveActionTargetRepo,
@@ -690,4 +691,174 @@ test('resolveGitLoadError returns null when activeStatus is loaded without error
     reposError: null,
   })
   assert.equal(err, null)
+})
+
+test('formatGitPendingLabel returns null when no operation is pending', () => {
+  const t = (key: string) => key
+  assert.equal(
+    formatGitPendingLabel(
+      {
+        pendingRepoAction: null,
+        pendingMutation: null,
+        generating: false,
+        addingRepo: false,
+        loading: false,
+      },
+      t,
+    ),
+    null,
+  )
+})
+
+test('formatGitPendingLabel formats repo actions, mutations, and loading states with priority', () => {
+  const dict: Record<string, string> = {
+    'git.page.pulling': 'Pulling…',
+    'git.page.pushing': 'Pushing…',
+    'git.page.committing': 'Committing…',
+    'git.page.repoPulling': 'Pulling {{path}}…',
+    'git.page.repoPushing': 'Pushing {{path}}…',
+    'git.page.repoCommitting': 'Committing {{path}}…',
+    'git.page.staging': 'Staging…',
+    'git.page.unstaging': 'Unstaging…',
+    'git.page.discarding': 'Discarding…',
+    'git.page.removingRepo': 'Removing repository…',
+    'git.page.generating': 'Generating…',
+    'git.page.addingRepo': 'Adding…',
+    'git.page.loadingStatus': 'Loading Git status…',
+  }
+  const t = (key: string, opts?: Record<string, unknown>) => {
+    const raw = dict[key] ?? key
+    return opts?.path ? raw.replace('{{path}}', String(opts.path)) : raw
+  }
+
+  assert.equal(
+    formatGitPendingLabel(
+      {
+        pendingRepoAction: { path: '.', action: 'pull' },
+        pendingMutation: null,
+        generating: false,
+        addingRepo: false,
+        loading: true,
+      },
+      t,
+    ),
+    'Pulling…',
+  )
+  assert.equal(
+    formatGitPendingLabel(
+      {
+        pendingRepoAction: { path: 'packages/core', action: 'push' },
+        pendingMutation: null,
+        generating: false,
+        addingRepo: false,
+        loading: false,
+      },
+      t,
+    ),
+    'Pushing packages/core…',
+  )
+  assert.equal(
+    formatGitPendingLabel(
+      {
+        pendingRepoAction: { path: 'packages/core', action: 'commit' },
+        pendingMutation: null,
+        generating: false,
+        addingRepo: false,
+        loading: false,
+      },
+      t,
+    ),
+    'Committing packages/core…',
+  )
+  assert.equal(
+    formatGitPendingLabel(
+      {
+        pendingRepoAction: null,
+        pendingMutation: 'stage',
+        generating: false,
+        addingRepo: false,
+        loading: true,
+      },
+      t,
+    ),
+    'Staging…',
+  )
+  assert.equal(
+    formatGitPendingLabel(
+      {
+        pendingRepoAction: null,
+        pendingMutation: 'unstage',
+        generating: false,
+        addingRepo: false,
+        loading: false,
+      },
+      t,
+    ),
+    'Unstaging…',
+  )
+  assert.equal(
+    formatGitPendingLabel(
+      {
+        pendingRepoAction: null,
+        pendingMutation: 'discard',
+        generating: false,
+        addingRepo: false,
+        loading: false,
+      },
+      t,
+    ),
+    'Discarding…',
+  )
+  assert.equal(
+    formatGitPendingLabel(
+      {
+        pendingRepoAction: null,
+        pendingMutation: 'removeRepo',
+        generating: false,
+        addingRepo: false,
+        loading: false,
+      },
+      t,
+    ),
+    'Removing repository…',
+  )
+  assert.equal(
+    formatGitPendingLabel(
+      {
+        pendingRepoAction: null,
+        pendingMutation: null,
+        generating: true,
+        addingRepo: false,
+        loading: false,
+      },
+      t,
+    ),
+    'Generating…',
+  )
+  assert.equal(
+    formatGitPendingLabel(
+      {
+        pendingRepoAction: null,
+        pendingMutation: null,
+        generating: false,
+        addingRepo: true,
+        loading: false,
+      },
+      t,
+    ),
+    'Adding…',
+  )
+  assert.equal(
+    formatGitPendingLabel(
+      {
+        pendingRepoAction: null,
+        pendingMutation: null,
+        generating: false,
+        addingRepo: false,
+        loading: true,
+      },
+      t,
+    ),
+    'Loading Git status…',
+  )
 })

@@ -20,16 +20,19 @@ import {
   ArrowDown,
   ArrowUp,
   X,
+  Loader2,
 } from 'lucide-react'
 import { GitGraph } from './GitGraph'
 import { gitDiffLineClass, parseGitDiff, type ParsedDiffFile } from '../gitDiff'
 import {
   executeRowAction,
+  formatGitPendingLabel,
   formatRepoActionSuccess,
   renderGitNotice,
   resolveGitLoadError,
   type GitError,
   type GitNotice,
+  type PendingGitMutation,
 } from '../gitRepositories'
 
 function diffFileBadge(status: ParsedDiffFile['status']): string {
@@ -219,7 +222,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
   const [message, setMessage] = useState('')
   const [messageSource, setMessageSource] = useState('')
   const [loading, setLoading] = useState(false)
-  const [mutating, setMutating] = useState(false)
+  const [diffLoading, setDiffLoading] = useState(false)
+  const [showLoading, setShowLoading] = useState(false)
+  const [pendingMutation, setPendingMutation] = useState<PendingGitMutation | null>(null)
+  const mutating = pendingMutation !== null
+  const [removingRepoPath, setRemovingRepoPath] = useState<string | null>(null)
   const [generating, setGenerating] = useState(false)
   const [error, setError] = useState<GitError | null>(null)
   const [notice, setNotice] = useState<GitNotice | null>(null)
@@ -380,13 +387,18 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
   }, [files, activePath, selectedSha])
 
   useEffect(() => {
-    if (!activePath || selectedSha) return
+    if (!activePath || selectedSha) {
+      setDiffLoading(false)
+      return
+    }
     const file = files.find(entry => entry.path === activePath)
     if (!file) {
       setDiff('')
+      setDiffLoading(false)
       return
     }
     let cancelled = false
+    setDiffLoading(true)
     void api
       .getGitDiff(slug, file.path, file.staged && !file.unstaged, selectedRepoPath)
       .then(result => {
@@ -399,6 +411,9 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
         setDiff('')
         setError(cause instanceof Error ? { kind: 'raw', message: cause.message } : { kind: 'fallback', key: 'git.page.diffFailed' })
       })
+      .finally(() => {
+        if (!cancelled) setDiffLoading(false)
+      })
     return () => {
       cancelled = true
     }
@@ -407,9 +422,12 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
   useEffect(() => {
     if (!selectedSha) {
       setShow(null)
+      setShowLoading(false)
       return
     }
     let cancelled = false
+    setShowLoading(true)
+    setShow(null)
     void api
       .getGitShow(slug, selectedSha, selectedRepoPath)
       .then(result => {
@@ -419,6 +437,9 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
       .catch(cause => {
         if (cancelled) return
         setError(cause instanceof Error ? { kind: 'raw', message: cause.message } : { kind: 'fallback', key: 'git.page.commitFailed' })
+      })
+      .finally(() => {
+        if (!cancelled) setShowLoading(false)
       })
     return () => {
       cancelled = true
@@ -438,9 +459,9 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
   const selectAll = () => setSelectedPaths(new Set(files.map(file => file.path)))
   const selectNone = () => setSelectedPaths(new Set())
 
-  const runMutation = async (work: () => Promise<unknown>) => {
+  const runMutation = async (kind: PendingGitMutation, work: () => Promise<unknown>) => {
     if (mutating) return
-    setMutating(true)
+    setPendingMutation(kind)
     setError(null)
     setNotice(null)
     try {
@@ -449,7 +470,7 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
     } catch (cause) {
       setError(cause instanceof Error ? { kind: 'raw', message: cause.message } : { kind: 'fallback', key: 'git.page.operationFailed' })
     } finally {
-      setMutating(false)
+      setPendingMutation(null)
     }
   }
 
@@ -535,12 +556,12 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
 
   const stageSelected = () => {
     if (targetPaths.length === 0) return
-    void runMutation(() => api.stageGitFiles(slug, targetPaths, selectedRepoPath))
+    void runMutation('stage', () => api.stageGitFiles(slug, targetPaths, selectedRepoPath))
   }
 
   const unstageSelected = () => {
     if (targetPaths.length === 0) return
-    void runMutation(() => api.unstageGitFiles(slug, targetPaths, selectedRepoPath))
+    void runMutation('unstage', () => api.unstageGitFiles(slug, targetPaths, selectedRepoPath))
   }
 
   const discardSelected = () => {
@@ -552,7 +573,7 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
     ) {
       return
     }
-    void runMutation(() => api.discardGitFiles(slug, targetPaths, selectedRepoPath))
+    void runMutation('discard', () => api.discardGitFiles(slug, targetPaths, selectedRepoPath))
   }
 
   const generateMessage = async () => {
@@ -571,7 +592,7 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
 
   const commitChanges = async () => {
     if (!message.trim()) return
-    await runMutation(async () => {
+    await runMutation('commit', async () => {
       const result = await api.commitGitChanges(slug, message, targetPaths, selectedRepoPath)
       const sha = result.sha.trim()
       const subject = result.subject.trim()
@@ -621,7 +642,9 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
   }
 
   const handleRemoveRepository = async (repoPath: string) => {
-    setMutating(true)
+    if (mutating) return
+    setPendingMutation('removeRepo')
+    setRemovingRepoPath(repoPath)
     setError(null)
     try {
       await api.removeGitRepository(slug, repoPath)
@@ -638,7 +661,8 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
           : { kind: 'fallback', key: 'git.page.removeRepoFailed' },
       )
     } finally {
-      setMutating(false)
+      setPendingMutation(null)
+      setRemovingRepoPath(null)
     }
   }
 
@@ -655,7 +679,7 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
           autoFocus
         />
         <button type="submit" className="primary mini-btn" disabled={addingRepo || !addRepoPath.trim()}>
-          <Plus size={13} />
+          {addingRepo ? <Loader2 size={13} className="spinning" aria-hidden="true" /> : <Plus size={13} />}
           {addingRepo ? t('git.page.addingRepo') : t('git.page.addRepoSubmit')}
         </button>
         <button
@@ -687,18 +711,37 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
     </form>
   ) : null
 
+  const pendingLabel = formatGitPendingLabel(
+    {
+      pendingRepoAction,
+      pendingMutation,
+      generating,
+      addingRepo,
+      loading,
+    },
+    t,
+  )
+
   if (error && !status && !history && repositories.length === 0) {
     return (
       <div className="panel git-panel">
         <p className="error">{error.kind === 'raw' ? error.message : t(error.key)}</p>
+        {pendingLabel && (
+          <div className="git-loading-banner" role="status" aria-live="polite">
+            <Loader2 size={14} className="spinning" aria-hidden="true" />
+            <span>{pendingLabel}</span>
+          </div>
+        )}
         <div className="git-empty-actions">
-          <button type="button" className="secondary mini-btn" onClick={() => void load()}>
-            {t('git.page.retry')}
+          <button type="button" className="secondary mini-btn" onClick={() => void load()} disabled={loading}>
+            <RefreshCw size={13} className={loading ? 'spinning' : ''} />
+            {loading ? t('git.page.refreshing') : t('git.page.retry')}
           </button>
           <button
             type="button"
             className="primary mini-btn"
             onClick={() => setShowAddRepoForm(v => !v)}
+            disabled={loading}
           >
             <Plus size={13} />
             {t('git.page.addRepo')}
@@ -741,7 +784,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
             onClick={() => void handleRepoAction(selectedRepoPath, 'pull')}
             disabled={Boolean(pendingRepoAction) || mutating || loading}
           >
-            <ArrowDown size={13} />
+            {pendingRepoAction?.path === selectedRepoPath && pendingRepoAction?.action === 'pull' ? (
+              <Loader2 size={13} className="spinning" aria-hidden="true" />
+            ) : (
+              <ArrowDown size={13} />
+            )}
             {pendingRepoAction?.path === selectedRepoPath && pendingRepoAction?.action === 'pull'
               ? t('git.page.pulling')
               : t('git.page.pull')}
@@ -754,7 +801,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
             onClick={() => void handleRepoAction(selectedRepoPath, 'push')}
             disabled={Boolean(pendingRepoAction) || mutating || loading}
           >
-            <ArrowUp size={13} />
+            {pendingRepoAction?.path === selectedRepoPath && pendingRepoAction?.action === 'push' ? (
+              <Loader2 size={13} className="spinning" aria-hidden="true" />
+            ) : (
+              <ArrowUp size={13} />
+            )}
             {pendingRepoAction?.path === selectedRepoPath && pendingRepoAction?.action === 'push'
               ? t('git.page.pushing')
               : t('git.page.push')}
@@ -774,8 +825,8 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
             onClick={() => void load()}
             disabled={loading || mutating}
           >
-            <RefreshCw size={13} />
-            {t('git.page.refresh')}
+            <RefreshCw size={13} className={loading ? 'spinning' : ''} />
+            {loading ? t('git.page.refreshing') : t('git.page.refresh')}
           </button>
         </div>
       </div>
@@ -846,7 +897,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                       }}
                       disabled={anyPending}
                     >
-                      <ArrowDown size={11} />
+                      {isThisPulling ? (
+                        <Loader2 size={11} className="spinning" aria-hidden="true" />
+                      ) : (
+                        <ArrowDown size={11} />
+                      )}
                       {isThisPulling ? t('git.page.pulling') : t('git.page.pull')}
                     </button>
                     {repo.path !== '.' && (
@@ -862,7 +917,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                         }}
                         disabled={anyPending || count === 0}
                       >
-                        <Check size={11} />
+                        {isThisCommitting ? (
+                          <Loader2 size={11} className="spinning" aria-hidden="true" />
+                        ) : (
+                          <Check size={11} />
+                        )}
                         {isThisCommitting ? t('git.page.committing') : t('git.page.commit')}
                       </button>
                     )}
@@ -878,7 +937,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                       }}
                       disabled={anyPending}
                     >
-                      <ArrowUp size={11} />
+                      {isThisPushing ? (
+                        <Loader2 size={11} className="spinning" aria-hidden="true" />
+                      ) : (
+                        <ArrowUp size={11} />
+                      )}
                       {isThisPushing ? t('git.page.pushing') : t('git.page.push')}
                     </button>
                     {repo.custom && (
@@ -894,7 +957,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                         }}
                         disabled={anyPending}
                       >
-                        <X size={11} />
+                        {removingRepoPath === repo.path ? (
+                          <Loader2 size={11} className="spinning" aria-hidden="true" />
+                        ) : (
+                          <X size={11} />
+                        )}
                       </button>
                     )}
                   </div>
@@ -905,6 +972,12 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
         </div>
       )}
 
+      {pendingLabel && (
+        <div className="git-loading-banner" role="status" aria-live="polite">
+          <Loader2 size={14} className="spinning" aria-hidden="true" />
+          <span>{pendingLabel}</span>
+        </div>
+      )}
       {error && <p className="error">{error.kind === 'raw' ? error.message : t(error.key)}</p>}
       {notice && (
         <p className="git-notice">
@@ -949,7 +1022,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                   onClick={() => void handleRepoAction(selectedRepoPath, 'pull')}
                   disabled={Boolean(pendingRepoAction) || mutating || loading}
                 >
-                  <ArrowDown size={13} />
+                  {pendingRepoAction?.path === selectedRepoPath && pendingRepoAction?.action === 'pull' ? (
+                    <Loader2 size={13} className="spinning" aria-hidden="true" />
+                  ) : (
+                    <ArrowDown size={13} />
+                  )}
                   {pendingRepoAction?.path === selectedRepoPath && pendingRepoAction?.action === 'pull'
                     ? t('git.page.pulling')
                     : t('git.page.pull')}
@@ -962,7 +1039,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                   onClick={() => openCommitModal(selectedRepoPath)}
                   disabled={Boolean(pendingRepoAction) || mutating || loading || dirtyCount === 0}
                 >
-                  <Check size={13} />
+                  {pendingRepoAction?.path === selectedRepoPath && pendingRepoAction?.action === 'commit' ? (
+                    <Loader2 size={13} className="spinning" aria-hidden="true" />
+                  ) : (
+                    <Check size={13} />
+                  )}
                   {pendingRepoAction?.path === selectedRepoPath && pendingRepoAction?.action === 'commit'
                     ? t('git.page.committing')
                     : t('git.page.commit')}
@@ -975,7 +1056,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                   onClick={() => void handleRepoAction(selectedRepoPath, 'push')}
                   disabled={Boolean(pendingRepoAction) || mutating || loading}
                 >
-                  <ArrowUp size={13} />
+                  {pendingRepoAction?.path === selectedRepoPath && pendingRepoAction?.action === 'push' ? (
+                    <Loader2 size={13} className="spinning" aria-hidden="true" />
+                  ) : (
+                    <ArrowUp size={13} />
+                  )}
                   {pendingRepoAction?.path === selectedRepoPath && pendingRepoAction?.action === 'push'
                     ? t('git.page.pushing')
                     : t('git.page.push')}
@@ -994,7 +1079,10 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
             </small>
           </button>
           {(loading || historyLoading) && !history ? (
-            <p className="muted">{t('git.page.loadingHistory')}</p>
+            <div className="git-inline-loading" role="status" aria-live="polite">
+              <Loader2 size={14} className="spinning" aria-hidden="true" />
+              <span>{t('git.page.loadingHistory')}</span>
+            </div>
           ) : (
             <GitGraph
               commits={history?.commits ?? []}
@@ -1008,24 +1096,33 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
         </div>
 
         <div className="git-detail-pane">
-          {selectedSha && show ? (
-            <div className="git-commit-view">
-              <div className="git-commit-header">
-                <h3>{show.commit.subject}</h3>
-                <div className="git-log-meta">
-                  <code>{show.commit.shortSha}</code>
-                  <span>{show.commit.authorName}</span>
-                  <span>{show.commit.authorEmail}</span>
-                </div>
+          {selectedSha ? (
+            showLoading ? (
+              <div className="git-inline-loading" role="status" aria-live="polite">
+                <Loader2 size={15} className="spinning" aria-hidden="true" />
+                <span>{t('git.page.loadingCommit')}</span>
               </div>
-              {show.body && <pre className="git-commit-body">{show.body}</pre>}
-              <GitDiffView
-                diff={show.diff}
-                truncated={show.truncated}
-                showFileList={true}
-                empty={t('git.page.noCommitDiff')}
-              />
-            </div>
+            ) : show ? (
+              <div className="git-commit-view">
+                <div className="git-commit-header">
+                  <h3>{show.commit.subject}</h3>
+                  <div className="git-log-meta">
+                    <code>{show.commit.shortSha}</code>
+                    <span>{show.commit.authorName}</span>
+                    <span>{show.commit.authorEmail}</span>
+                  </div>
+                </div>
+                {show.body && <pre className="git-commit-body">{show.body}</pre>}
+                <GitDiffView
+                  diff={show.diff}
+                  truncated={show.truncated}
+                  showFileList={true}
+                  empty={t('git.page.noCommitDiff')}
+                />
+              </div>
+            ) : (
+              <p className="muted">{t('git.page.commitFailed')}</p>
+            )
           ) : (
             <>
               <div className="git-changes-header">
@@ -1043,8 +1140,12 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                     onClick={stageSelected}
                     disabled={mutating || targetPaths.length === 0}
                   >
-                    <Plus size={13} />
-                    {t('git.page.stage')}
+                    {pendingMutation === 'stage' ? (
+                      <Loader2 size={13} className="spinning" aria-hidden="true" />
+                    ) : (
+                      <Plus size={13} />
+                    )}
+                    {pendingMutation === 'stage' ? t('git.page.staging') : t('git.page.stage')}
                   </button>
                   <button
                     type="button"
@@ -1052,8 +1153,12 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                     onClick={unstageSelected}
                     disabled={mutating || targetPaths.length === 0}
                   >
-                    <Minus size={13} />
-                    {t('git.page.unstage')}
+                    {pendingMutation === 'unstage' ? (
+                      <Loader2 size={13} className="spinning" aria-hidden="true" />
+                    ) : (
+                      <Minus size={13} />
+                    )}
+                    {pendingMutation === 'unstage' ? t('git.page.unstaging') : t('git.page.unstage')}
                   </button>
                   <button
                     type="button"
@@ -1061,8 +1166,12 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                     onClick={discardSelected}
                     disabled={mutating || targetPaths.length === 0}
                   >
-                    <RotateCcw size={13} />
-                    {t('git.page.discard')}
+                    {pendingMutation === 'discard' ? (
+                      <Loader2 size={13} className="spinning" aria-hidden="true" />
+                    ) : (
+                      <RotateCcw size={13} />
+                    )}
+                    {pendingMutation === 'discard' ? t('git.page.discarding') : t('git.page.discard')}
                   </button>
                   {!isRootRepo && (
                     <>
@@ -1074,7 +1183,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                         onClick={() => void handleRepoAction(selectedRepoPath, 'pull')}
                         disabled={Boolean(pendingRepoAction) || mutating || loading}
                       >
-                        <ArrowDown size={13} />
+                        {pendingRepoAction?.path === selectedRepoPath && pendingRepoAction?.action === 'pull' ? (
+                          <Loader2 size={13} className="spinning" aria-hidden="true" />
+                        ) : (
+                          <ArrowDown size={13} />
+                        )}
                         {pendingRepoAction?.path === selectedRepoPath && pendingRepoAction?.action === 'pull'
                           ? t('git.page.pulling')
                           : t('git.page.pull')}
@@ -1087,7 +1200,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                         onClick={() => void handleRepoAction(selectedRepoPath, 'push')}
                         disabled={Boolean(pendingRepoAction) || mutating || loading}
                       >
-                        <ArrowUp size={13} />
+                        {pendingRepoAction?.path === selectedRepoPath && pendingRepoAction?.action === 'push' ? (
+                          <Loader2 size={13} className="spinning" aria-hidden="true" />
+                        ) : (
+                          <ArrowUp size={13} />
+                        )}
                         {pendingRepoAction?.path === selectedRepoPath && pendingRepoAction?.action === 'push'
                           ? t('git.page.pushing')
                           : t('git.page.push')}
@@ -1097,7 +1214,12 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                 </div>
               </div>
 
-              {files.length === 0 ? (
+              {loading && !currentStatus ? (
+                <div className="git-inline-loading" role="status" aria-live="polite">
+                  <Loader2 size={14} className="spinning" aria-hidden="true" />
+                  <span>{t('git.page.loadingStatus')}</span>
+                </div>
+              ) : files.length === 0 ? (
                 <p className="muted">{t('git.page.cleanTree')}</p>
               ) : (
                 <ul className="git-file-list">
@@ -1136,16 +1258,23 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                 </ul>
               )}
 
-              <GitDiffView
-                diff={activePath ? diff : ''}
-                truncated={diffTruncated}
-                showFileList={false}
-                empty={
-                  activePath
-                    ? t('git.page.noFileDiff')
-                    : t('git.page.selectFile')
-                }
-              />
+              {activePath && diffLoading ? (
+                <div className="git-inline-loading" role="status" aria-live="polite">
+                  <Loader2 size={14} className="spinning" aria-hidden="true" />
+                  <span>{t('git.page.loadingDiff')}</span>
+                </div>
+              ) : (
+                <GitDiffView
+                  diff={activePath ? diff : ''}
+                  truncated={diffTruncated}
+                  showFileList={false}
+                  empty={
+                    activePath
+                      ? t('git.page.noFileDiff')
+                      : t('git.page.selectFile')
+                  }
+                />
+              )}
 
               <div className="git-commit-composer">
                 <div className="git-commit-composer-header">
@@ -1160,7 +1289,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                     onClick={() => void generateMessage()}
                     disabled={generating || files.length === 0}
                   >
-                    <Sparkles size={13} />
+                    {generating ? (
+                      <Loader2 size={13} className="spinning" aria-hidden="true" />
+                    ) : (
+                      <Sparkles size={13} />
+                    )}
                     {generating ? t('git.page.generating') : t('git.page.generateMessage')}
                   </button>
                 </div>
@@ -1189,8 +1322,12 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                   onClick={() => void commitChanges()}
                   disabled={mutating || Boolean(pendingRepoAction) || !canCommit}
                 >
-                  <Check size={13} />
-                  {mutating || pendingRepoAction?.action === 'commit'
+                  {pendingMutation === 'commit' || pendingRepoAction?.action === 'commit' ? (
+                    <Loader2 size={13} className="spinning" aria-hidden="true" />
+                  ) : (
+                    <Check size={13} />
+                  )}
+                  {pendingMutation === 'commit' || pendingRepoAction?.action === 'commit'
                     ? t('git.page.committing')
                     : targetPaths.length > 0
                       ? t(targetPaths.length === 1 ? 'git.page.commitFiles_one' : 'git.page.commitFiles_other', { count: targetPaths.length })
@@ -1269,7 +1406,11 @@ export function ProjectGit({ api, slug }: ProjectGitProps) {
                   commitModalMessage.trim().length === 0
                 }
               >
-                <Check size={14} />
+                {pendingRepoAction?.action === 'commit' ? (
+                  <Loader2 size={14} className="spinning" aria-hidden="true" />
+                ) : (
+                  <Check size={14} />
+                )}
                 {pendingRepoAction?.action === 'commit'
                   ? t('git.page.committing')
                   : t('git.page.commit')}
